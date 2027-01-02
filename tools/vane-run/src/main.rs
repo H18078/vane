@@ -97,8 +97,8 @@ fn main() {
     if std::env::var_os("VANE_STATS").is_some() {
         let s = p.engine.stats();
         eprintln!(
-            "vane-stats: exits={} translations={} chains={} slow={} fill={} done={} flushes={}",
-            s.exits, s.translations, s.chains, s.slow, s.fill, s.done, s.flushes
+            "vane-stats: mem={} exits={} translations={} chains={} slow={} fill={} done={} flushes={}",
+            p.memory_mode(), s.exits, s.translations, s.chains, s.slow, s.fill, s.done, s.flushes
         );
     }
     match result {

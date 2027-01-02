@@ -79,6 +79,30 @@ is the host's. The exceptions:
   `STP Xn, Xm, [SP, #off]` and every field is one immediate away. The guest's
   SP is a field, and instructions naming SP are rewritten like X18.
 
+### Identity mode (guest VA == host VA)
+
+`vane-run` and anything built on `ProcessOptions` try an **identity address
+space** first (`AddressSpace::new_identity`): one host reservation
+`[0x40_0000, 0x8000_0000)` taken with a hint (never `MAP_FIXED`), so the
+static ET_EXEC images we run keep their link addresses. Inside the window
+guest pages are host pages: VMAs and their permissions are backed by host
+anonymous mappings, `mprotect`, `munmap`, `brk` and file mappings act on the
+host pages directly (file mappings are read in eagerly), and the frame arena,
+page table and software TLB are not used. `lookup` derives the page from the
+VMA, `deliver` faults stay with the process model of v0.1.
+
+In this mode the translator emits **guest memory instructions without any
+check**: `p[rd]` for base+offset forms is the guest's own `LDR/STR` at its
+own address, pairs/atomics/structured SIMD are emitted with Rn replaced by
+the computed address (and an address-carrying borrow only when an operand
+would alias it). `SP`-relative and `X18`-named forms still go through the
+usual rewrite (guest SP lives in the state). `VANE_MEM=tlb` forces the framed
+space (software TLB), and hosts where the window cannot be reserved (the
+Darwin runner: `__PAGEZERO` covers the low 4 GiB) fall back to it
+automatically. A guest fault in translated code is reported by the host
+SIGSEGV reporter and ends the process with 139, matching v0.1's no-signals
+model.
+
 `CpuState` sits directly above two TLB tables in one allocation per thread:
 
     [ SP - 2*TABLE - 4096, SP - 2*TABLE )   vector save area, misc

@@ -388,6 +388,16 @@ pub fn host_write(n: i32, buf: &[u8]) -> Result<usize, i32> {
 }
 
 impl Process {
+    /// `"identity"` when guest pages are host pages, `"tlb"` for the
+    /// frame-based space with a software TLB.
+    pub fn memory_mode(&self) -> &'static str {
+        if self.space.is_identity() {
+            "identity"
+        } else {
+            "tlb"
+        }
+    }
+
     pub fn new(opts: &ProcessOptions, region: JitRegion) -> Result<Process, String> {
         let root = std::fs::canonicalize(&opts.root)
             .map_err(|e| format!("root directory {:?}: {}", opts.root, e))?;
@@ -399,8 +409,23 @@ impl Process {
         } else {
             opts.arena_bytes
         };
-        let mut space =
-            Box::new(AddressSpace::new(arena_bytes).map_err(|e| format!("arena: errno {}", e))?);
+        // An identity space (guest VA == host VA) is tried first; VANE_MEM=tlb
+        // forces the frame-based space (for comparison and for hosts that
+        // cannot reserve the window).
+        let force_tlb = std::env::var_os("VANE_MEM").is_some_and(|v| v == "tlb");
+        let identity = if force_tlb {
+            None
+        } else {
+            AddressSpace::new_identity(
+                vane_core::space::IDENTITY_BASE,
+                vane_core::space::IDENTITY_LEN,
+            )
+            .ok()
+        };
+        let mut space = Box::new(match identity {
+            Some(s) => s,
+            None => AddressSpace::new(arena_bytes).map_err(|e| format!("arena: errno {}", e))?,
+        });
 
         let guest_prog = paths::normalize(b"/", None, &opts.program)
             .map_err(|e| format!("program path: errno {}", e))?;
@@ -522,9 +547,9 @@ fn setup_stack(
     envp: &[Vec<u8>],
     guest_prog: &[u8],
 ) -> Result<u64, String> {
-    const STACK_TOP: u64 = 0x7fff_f000_0000;
+    let stack_top = space.stack_top();
     const STACK_SIZE: u64 = 8 << 20;
-    let base = STACK_TOP - STACK_SIZE;
+    let base = stack_top - STACK_SIZE;
     space
         .map_anon(base, STACK_SIZE, PERM_R | PERM_W, true)
         .map_err(|e| format!("stack map: errno {}", e))?;
@@ -537,7 +562,7 @@ fn setup_stack(
         Ok(*sp)
     }
 
-    let mut sp = STACK_TOP;
+    let mut sp = stack_top;
 
     let plat = push(space, &mut sp, b"aarch64\0")?;
     let mut execfn_b = guest_prog.to_vec();

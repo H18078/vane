@@ -40,6 +40,8 @@ jobs:
           VANE_STATS=1 ./target/release/vane-bench --root /tmp/benrt --runs 3 /bin/sha256sum /data/numbers.txt
           VANE_STATS=1 ./target/release/vane-bench --root /tmp/benrt --runs 3 /bin/wc -l /data/numbers.txt
           VANE_STATS=1 ./target/release/vane-bench --root /tmp/benrt --runs 1 /bin/awk '{s+=$1} END{print s}' /data/numbers.txt
+          VANE_MEM=tlb VANE_STATS=1 ./target/release/vane-bench --root /tmp/benrt --runs 3 /bin/sha256sum /data/numbers.txt
+          VANE_MEM=tlb VANE_STATS=1 ./target/release/vane-bench --root /tmp/benrt --runs 1 /bin/awk '{s+=$1} END{print s}' /data/numbers.txt
 
   test-darwin-arm64:
     runs-on: macos-15

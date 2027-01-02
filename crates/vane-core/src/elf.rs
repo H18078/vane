@@ -16,8 +16,7 @@ pub const EM_AARCH64: u16 = 183;
 const ET_EXEC: u16 = 2;
 const ET_DYN: u16 = 3;
 
-/// Where ET_DYN (PIE) images are loaded.
-pub const PIE_BASE: u64 = 0x20_0000_0000;
+pub use crate::space::PIE_BASE;
 
 #[derive(Debug)]
 pub enum ElfError {
@@ -141,7 +140,11 @@ fn read_phdr(image: &[u8], eh: &Ehdr, idx: u16) -> Result<Phdr, ElfError> {
 /// Load an ELF image (its whole file bytes) into `space`.
 pub fn load_elf(space: &mut AddressSpace, image: &[u8]) -> Result<ElfInfo, ElfError> {
     let eh = read_ehdr(image)?;
-    let bias: u64 = if eh.e_type == ET_DYN { PIE_BASE } else { 0 };
+    let bias: u64 = if eh.e_type == ET_DYN {
+        space.pie_base()
+    } else {
+        0
+    };
 
     let mut loads: Vec<Phdr> = Vec::new();
     let mut has_dynamic = false;

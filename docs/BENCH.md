@@ -36,6 +36,11 @@ Each run is a full `Process::new` + `run` (ELF load, stack setup, translation, e
   filled), `done` (accesses the helper performed itself) and `flushes`
   (block cache dropped). The CI `test-linux-arm64` job prints this line as
   `vane-stats`.
+- Identity mode (2027-01-02): on Linux hosts guest pages are host pages in
+  `[0x40_0000, 0x8000_0000)`, so a load/store is the guest's own instruction
+  (no TLB check, no delta; `slow=0` on `wc`, `sha256sum`, `awk`). `VANE_MEM=tlb`
+  selects the framed/software-TLB space for comparison; `vane-stats` now
+  starts with `mem=identity|tlb`. The bench step records both modes.
 - Jump cache (2027-01-02): every block exit returned to Rust, looked the
   next PC up in a hash map and re-entered through the trampoline. The
   epilogue now serves `EXIT_BRANCH` from a direct-mapped jump cache in

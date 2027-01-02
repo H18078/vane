@@ -74,6 +74,7 @@ fn main() {
     let mut times = Vec::with_capacity(runs);
     let mut exit = 0;
     let mut last_stats = None;
+    let mut last_mode = "tlb";
     for _ in 0..runs {
         let opts = ProcessOptions {
             root: root.clone(),
@@ -99,6 +100,7 @@ fn main() {
         }
         times.push(t0.elapsed());
         last_stats = Some(p.engine.stats());
+        last_mode = p.memory_mode();
     }
     times.sort();
     let mean = times.iter().map(|d| ms(*d)).sum::<f64>() / times.len() as f64;
@@ -114,8 +116,8 @@ fn main() {
     if std::env::var_os("VANE_STATS").is_some() {
         if let Some(s) = last_stats {
             eprintln!(
-                "vane-stats: exits={} translations={} chains={} slow={} fill={} done={} flushes={}",
-                s.exits, s.translations, s.chains, s.slow, s.fill, s.done, s.flushes
+                "vane-stats: mem={} exits={} translations={} chains={} slow={} fill={} done={} flushes={}",
+                last_mode, s.exits, s.translations, s.chains, s.slow, s.fill, s.done, s.flushes
             );
         }
     }

@@ -317,7 +317,7 @@ fn fill_tlb(st: &mut CpuState, space: &AddressSpace, vpn: u64, frame: u32, perms
     let j = tlb_index(vpn);
     let sp = st as *mut CpuState as *mut u8;
     let tag = vpn << 12;
-    let delta = space.arena.addr(frame).wrapping_sub(tag);
+    let delta = space.frame_addr(frame).wrapping_sub(tag);
     // SAFETY: load slots sit at sp - 16*(j + 1) and store slots at
     // sp - 16*(j + TLB_ENTRIES + 1). With j < TLB_ENTRIES both are inside
     // the thread context's two TLB tables below the state (the lowest store

@@ -57,6 +57,9 @@ struct Tr<'a> {
     named: u32,
     used: u32,
     uses_fp: bool,
+    /// The guest address space is the host's (identity window): memory
+    /// instructions are emitted without a TLB check or delta.
+    identity: bool,
     /// Registers of X19..X29 currently lent out, restored in reverse order.
     borrows: [u8; MAX_BORROWS],
     nborrows: usize,
@@ -68,6 +71,7 @@ const MAX_BORROWS: usize = 8;
 
 impl<'a> Tr<'a> {
     fn new(space: &'a mut AddressSpace, guest_pc: u64) -> Tr<'a> {
+        let identity = space.is_identity();
         Tr {
             space,
             pc: guest_pc,
@@ -77,6 +81,7 @@ impl<'a> Tr<'a> {
             named: 0,
             used: 0,
             uses_fp: false,
+            identity,
             borrows: [0; MAX_BORROWS],
             nborrows: 0,
         }
@@ -387,6 +392,109 @@ impl<'a> Tr<'a> {
         }
     }
 
+    /// Load the guest values of named X15..X17 into their host registers.
+    /// (In the checked path this happens after the TLB branch, because the
+    /// scratch registers are busy up to there; identity mode needs it before
+    /// the access itself.)
+    fn sync_named(&mut self, named: u32) {
+        for r in 15..=17u8 {
+            if named & (1 << r) != 0 {
+                self.ldr_state(r as u32, off::x(r as usize));
+            }
+        }
+    }
+
+    /// Write back named X15..X17 (and an x18 stand-in) to the state and
+    /// release the instruction's borrows.
+    fn finish_named(&mut self, named: u32, b18: Option<u8>) {
+        for r in 15..=17u8 {
+            if named & (1 << r) != 0 {
+                self.str_state(r as u32, off::x(r as usize));
+            }
+        }
+        if let Some(b) = b18 {
+            self.str_state(b as u32, off::x(18));
+        }
+        self.end_insn();
+    }
+
+    /// Emit the access itself in identity mode: the address in `a_reg` is
+    /// already a host address, so no delta is added.
+    fn emit_host_access(&mut self, info: &MemInfo, a_reg: u8, b18: Option<u8>, has_rs: bool) {
+        match info.kind {
+            MKind::Single {
+                rt,
+                v,
+                bytes,
+                signed,
+                dest32,
+            } => {
+                let (sz, opc, vbit) =
+                    single_params(bytes, signed, info.access == Access::Load, v, dest32);
+                let rt_actual: u32 = if v {
+                    rt as u32
+                } else if rt == 18 {
+                    b18.expect("x18 data") as u32
+                } else {
+                    rt as u32
+                };
+                self.emit(ldst_uoff(sz, opc, vbit, rt_actual, a_reg as u32, 0));
+            }
+            MKind::Raw {
+                rt, rt2, pair, v, ..
+            } => {
+                // A pair's raw word kept its pre/post-index bits (the offset
+                // was cleared): clear them too so the emitted instruction is
+                // a plain no-offset access at the computed address.
+                let mut mask = !(0x1F << 5);
+                if pair {
+                    // Clear the pre/post-index bits: the writeback is done by
+                    // the generated code, not by the emitted instruction.
+                    mask &= !(0x3 << 23);
+                } else if v {
+                    // Structured SIMD: clear the post-index bit and its
+                    // immediate, for the same reason.
+                    mask &= !(0x009F << 16);
+                }
+                // The base goes straight into the instruction's Rn field.
+                // That is only safe when the instruction does not already
+                // name that register as an operand (LDP Rt == Rn is
+                // unpredictable); then the address moves to a borrowed
+                // register first. Borrows never overlap named registers.
+                let data_reg = |r: u8| -> u32 {
+                    if r == 18 {
+                        u32::from(b18.unwrap_or(r))
+                    } else {
+                        u32::from(r)
+                    }
+                };
+                let rs = ((info.raw >> 16) & 31) as u8;
+                let mut base = a_reg;
+                if (a_reg as u32 == data_reg(rt))
+                    || (pair && a_reg as u32 == data_reg(rt2))
+                    || (!v && has_rs && a_reg as u32 == data_reg(rs))
+                {
+                    let s = self.take_borrow();
+                    self.emit(mov_reg(s as u32, a_reg as u32));
+                    base = s;
+                }
+                let mut rw = (info.raw & mask) | ((base as u32) << 5);
+                if !v {
+                    if let Some(b) = b18 {
+                        subst_field(&mut rw, 0, b);
+                        if pair {
+                            subst_field(&mut rw, 10, b);
+                        }
+                        if has_rs {
+                            subst_field(&mut rw, 16, b);
+                        }
+                    }
+                }
+                self.emit(rw);
+            }
+        }
+    }
+
     fn emit_mem(&mut self, w: u32, info: &MemInfo) {
         let has_rs = (w & 0x3F00_0000) == 0x0800_0000
             || ((w & 0x3F00_0000) == 0x3800_0000 && (w >> 21) & 1 == 1 && (w >> 10) & 3 == 0);
@@ -447,6 +555,49 @@ impl<'a> Tr<'a> {
         } else {
             rn
         };
+        // Identity mode: a single-register access in base+offset form is
+        // the guest's own instruction (guest VA == host VA), no borrows.
+        if self.identity {
+            if let MKind::Single {
+                rt,
+                v,
+                bytes,
+                signed,
+                dest32,
+            } = info.kind
+            {
+                let (sz, opc, vbit) =
+                    single_params(bytes, signed, info.access == Access::Load, v, dest32);
+                // Only a scaled unsigned offset fits the unsigned-offset form;
+                // unscaled (LDUR/STUR) and out-of-range offsets take the
+                // general path below, which adds the offset into a register.
+                let unit = if vbit == 1 && opc >= 2 { 4 } else { sz };
+                let direct_off: Option<u32> = match info.mode {
+                    AMode::Base => Some(0),
+                    AMode::Off(imm)
+                        if imm >= 0
+                            && (imm as u64) % (1u64 << unit) == 0
+                            && ((imm as u64) >> unit) <= 0xFFF =>
+                    {
+                        Some(imm as u32)
+                    }
+                    _ => None,
+                };
+                if let Some(off) = direct_off {
+                    self.sync_named(named);
+                    let rt_actual: u32 = if v {
+                        rt as u32
+                    } else if rt == 18 {
+                        b18.expect("x18 data") as u32
+                    } else {
+                        rt as u32
+                    };
+                    self.emit(ldst_uoff(sz, opc, vbit, rt_actual, base_reg as u32, off));
+                    self.finish_named(named, b18);
+                    return;
+                }
+            }
+        }
         let mut wb_pre: Option<u8> = None;
         let mut wb_post: Option<(u8, i64)> = None;
         let a_reg: u8;
@@ -495,6 +646,27 @@ impl<'a> Tr<'a> {
                 self.emit_mov64(s as u32, target);
                 a_reg = s;
             }
+        }
+
+        if self.identity {
+            // Identity: the computed guest address is the host address.
+            self.sync_named(named);
+            self.emit_host_access(info, a_reg, b18, has_rs);
+            if let Some(dest) = wb_pre {
+                if dest == 31 {
+                    self.str_state(a_reg as u32, off::SP);
+                } else {
+                    self.emit(mov_reg(dest as u32, a_reg as u32));
+                }
+            }
+            if let Some((dest, imm)) = wb_post {
+                self.emit_add_imm_signed(base_reg as u32, base_reg as u32, imm);
+                if dest == 31 {
+                    self.str_state(base_reg as u32, off::SP);
+                }
+            }
+            self.finish_named(named, b18);
+            return;
         }
 
         // ---- TLB fast path

@@ -53,3 +53,12 @@ The dev container (iSH, 4 KiB pages) matches the Linux runner.
 4. Enforce guest permissions with host `mprotect` at the host granule;
    sub-granule permission differences (only possible with a 4 KiB guest on a
    16 KiB host) need either coarsening or a host-fault fallback.
+
+
+## Status (2027-01-02)
+
+Identity mode is implemented for Linux hosts (`AddressSpace::new_identity`,
+`VANE_MEM=tlb` forces the framed space; automatic fallback when the window
+is not free). The translator emits guest loads/stores without any check;
+`samples` and the busybox/guest test suites pass in both modes. Results and
+remaining work are tracked in `docs/BENCH.md`.
