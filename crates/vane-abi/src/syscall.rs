@@ -22,12 +22,29 @@ pub fn handle(
     args: [u64; 6],
 ) -> SyscallOut {
     if nr_ == nr::EXIT || nr_ == nr::EXIT_GROUP {
+        if env.verbose {
+            eprintln!("vane: syscall {} (exit) args={:#x?}", nr_, &args[..1]);
+        }
         return SyscallOut::Flow(Flow::Exit((args[0] & 0xFF) as i32));
     }
-    match dispatch(env, cpu, space, nr_, args) {
+    let out = match dispatch(env, cpu, space, nr_, args) {
         Ok(v) => SyscallOut::Ret(v),
         Err(e) => SyscallOut::Ret(-(e as i64)),
+    };
+    if env.verbose {
+        let rv = match &out {
+            SyscallOut::Ret(v) => *v,
+            _ => 0,
+        };
+        // Log at most the first few arguments; syscalls have at most six.
+        let mut a = [0u64; 3];
+        a.copy_from_slice(&args[..3]);
+        eprintln!(
+            "vane: syscall {} ({:#x}, {:#x}, {:#x}) -> {}",
+            nr_, a[0], a[1], a[2], rv
+        );
     }
+    out
 }
 
 fn dispatch(

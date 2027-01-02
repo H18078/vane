@@ -64,6 +64,7 @@ dependencies = [
 name = "vane-run"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "vane-abi",
  "vane-core",
  "vane-host",

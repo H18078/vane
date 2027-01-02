@@ -529,34 +529,35 @@ fn setup_stack(
         .map_anon(base, STACK_SIZE, PERM_R | PERM_W, true)
         .map_err(|e| format!("stack map: errno {}", e))?;
 
-    let mut sp = STACK_TOP;
-    let mut push = |space: &mut AddressSpace, data: &[u8]| -> Result<u64, String> {
-        sp -= data.len() as u64;
+    fn push(space: &mut AddressSpace, sp: &mut u64, data: &[u8]) -> Result<u64, String> {
+        *sp -= data.len() as u64;
         space
-            .write_bytes(sp, data)
+            .write_bytes(*sp, data)
             .map_err(|f: Fault| format!("stack write fault {:#x}", f.addr))?;
-        Ok(sp)
-    };
+        Ok(*sp)
+    }
 
-    let plat = push(space, b"aarch64\0")?;
+    let mut sp = STACK_TOP;
+
+    let plat = push(space, &mut sp, b"aarch64\0")?;
     let mut execfn_b = guest_prog.to_vec();
     execfn_b.push(0);
-    let execfn = push(space, &execfn_b)?;
+    let execfn = push(space, &mut sp, &execfn_b)?;
     let mut rnd = [0u8; 16];
     vane_host::fill_random(&mut rnd).map_err(|e| format!("getrandom: errno {}", e))?;
-    let random = push(space, &rnd)?;
+    let random = push(space, &mut sp, &rnd)?;
 
     let mut argv_ptrs = Vec::with_capacity(argv.len());
     for a in argv {
         let mut s = a.clone();
         s.push(0);
-        argv_ptrs.push(push(space, &s)?);
+        argv_ptrs.push(push(space, &mut sp, &s)?);
     }
     let mut envp_ptrs = Vec::with_capacity(envp.len());
     for e in envp {
         let mut s = e.clone();
         s.push(0);
-        envp_ptrs.push(push(space, &s)?);
+        envp_ptrs.push(push(space, &mut sp, &s)?);
     }
 
     let pairs: Vec<(u64, u64)> = vec![
@@ -578,24 +579,32 @@ fn setup_stack(
         (at::HWCAP2, 0),
         (at::EXECFN, execfn),
     ];
+    // The pointer block below the strings is argc, argv[], NULL, envp[],
+    // NULL, auxv[]. Its size is fixed, so align its start such that the final
+    // sp lands on a 16-byte boundary (the ABI requires sp 16-aligned at the
+    // entry point).
+    let block = 8 * (argv_ptrs.len() + envp_ptrs.len() + 3) + 16 * (pairs.len() + 1);
+    // After pushing `block` bytes sp will be `(sp - block) & !0xF`, so start
+    // the pushes `block` bytes above that.
+    sp = ((sp - block as u64) & !0xF) + block as u64;
     // Push descending: terminator, pairs reversed, env NULL, envptrs reversed,
     // argv NULL, argvptrs reversed, argc.
-    push(space, &[0u8; 16])?;
+    push(space, &mut sp, &[0u8; 16])?;
     for (k, v) in pairs.iter().rev() {
         let mut b = [0u8; 16];
         b[0..8].copy_from_slice(&k.to_le_bytes());
         b[8..16].copy_from_slice(&v.to_le_bytes());
-        push(space, &b)?;
+        push(space, &mut sp, &b)?;
     }
-    push(space, &0u64.to_le_bytes())?;
+    push(space, &mut sp, &0u64.to_le_bytes())?;
     for p in envp_ptrs.iter().rev() {
-        push(space, &p.to_le_bytes())?;
+        push(space, &mut sp, &p.to_le_bytes())?;
     }
-    push(space, &0u64.to_le_bytes())?;
+    push(space, &mut sp, &0u64.to_le_bytes())?;
     for p in argv_ptrs.iter().rev() {
-        push(space, &p.to_le_bytes())?;
+        push(space, &mut sp, &p.to_le_bytes())?;
     }
-    push(space, &(argv.len() as u64).to_le_bytes())?;
-    sp &= !0xF;
+    push(space, &mut sp, &(argv.len() as u64).to_le_bytes())?;
+    debug_assert!(sp % 16 == 0);
     Ok(sp)
 }

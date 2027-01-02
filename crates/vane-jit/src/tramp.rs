@@ -239,7 +239,7 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
     // ---- generic slow stub (0x420)
     {
         let mut at = OFF_SLOW;
-        c.put(at, str_x(1, 31, off::SLOW_RESUME as u32)); // stash desc pointer
+        c.put(at, str_x(15, 31, off::SLOW_RESUME as u32)); // stash desc pointer (in X15)
         at += 4;
         at = emit_save_gprs(&mut c, at);
         c.put(at, mrs_nzcv(16));
@@ -257,9 +257,15 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         let cbnz_at = at;
         at += 4;
-        // fault path: resume = epilogue
-        c.put(at, movz(16, OFF_EPILOGUE as u32, 0));
-        at += 4;
+        // fault path: resume = epilogue (an absolute address, since the
+        // reload path below branches to it with `br x15`)
+        let epi = region.exec() as u64 + OFF_EPILOGUE as u64;
+        let mut mov = Vec::with_capacity(8);
+        emit_mov64(&mut mov, 16, epi);
+        for w in mov {
+            c.put(at, w);
+            at += 4;
+        }
         c.put(at, str_x(16, 31, off::SLOW_RESUME as u32));
         at += 4;
         let b_reload_at = at;

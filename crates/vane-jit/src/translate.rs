@@ -127,6 +127,27 @@ impl<'a> Tr<'a> {
         panic!("out of scratch registers");
     }
 
+    /// Take a scratch register that must survive a slow-path round trip.
+    /// The slow stub and the post-branch reloads clobber X15..X17, but the
+    /// stub saves and restores X19..X29 through the guest state, so a
+    /// borrowed register still holds its value after the stub returns to
+    /// the retry point. Used for values that are live across the TLB check.
+    fn take_borrow(&mut self) -> u8 {
+        for r in 19..=29u8 {
+            if (self.named >> r) & 1 == 0 && (self.used >> r) & 1 == 0 {
+                let slot = self.nborrows;
+                debug_assert!(slot < MAX_BORROWS);
+                self.borrows[slot] = r;
+                self.nborrows = slot + 1;
+                self.used |= 1 << r;
+                let off = (off::BORROW + slot * 8) as u32;
+                self.emit(str_x(r as u32, 31, off));
+                return r;
+            }
+        }
+        unreachable!("at most six registers are borrowed per instruction, eleven are available");
+    }
+
     fn end_insn(&mut self) {
         for slot in (0..self.nborrows).rev() {
             let r = self.borrows[slot] as u32;
@@ -391,7 +412,7 @@ impl<'a> Tr<'a> {
         self.begin_insn(named);
 
         let b18: Option<u8> = if named & (1 << 18) != 0 {
-            let b = self.take_scratch();
+            let b = self.take_borrow();
             self.ldr_state(b as u32, off::x(18));
             Some(b)
         } else {
@@ -406,7 +427,7 @@ impl<'a> Tr<'a> {
 
         let rn = info.rn;
         let base_reg: u8 = if rn == 31 {
-            let s = self.take_scratch();
+            let s = self.take_borrow();
             self.ldr_state(s as u32, off::SP);
             s
         } else if rn == 18 {
@@ -423,13 +444,13 @@ impl<'a> Tr<'a> {
                 if imm == 0 {
                     a_reg = base_reg;
                 } else {
-                    let s = self.take_scratch();
+                    let s = self.take_borrow();
                     self.emit_add_imm_signed(s as u32, base_reg as u32, imm);
                     a_reg = s;
                 }
             }
             AMode::Pre(imm) => {
-                let s = self.take_scratch();
+                let s = self.take_borrow();
                 self.emit_add_imm_signed(s as u32, base_reg as u32, imm);
                 a_reg = s;
                 wb_pre = Some(rn);
@@ -446,7 +467,7 @@ impl<'a> Tr<'a> {
                 } else {
                     rm as u32
                 };
-                let s = self.take_scratch();
+                let s = self.take_borrow();
                 self.emit(add_ext(
                     s as u32,
                     base_reg as u32,
@@ -457,7 +478,7 @@ impl<'a> Tr<'a> {
                 a_reg = s;
             }
             AMode::Literal(off) => {
-                let s = self.take_scratch();
+                let s = self.take_borrow();
                 let target = self.pc.wrapping_add(off as u64);
                 self.emit_mov64(s as u32, target);
                 a_reg = s;
@@ -468,9 +489,11 @@ impl<'a> Tr<'a> {
         let retry_idx = self.fast.len();
         let size = mem_bytes(info);
         let store_table = !matches!(info.access, Access::Load);
+        // `idx` and `tag` only live up to the branch and may use X15..X17;
+        // `delta` is needed after it, so it is borrowed like `a_reg`.
         let idx = self.take_scratch();
         let tag = self.take_scratch();
-        let delta = self.take_scratch();
+        let delta = self.take_borrow();
         if size > 1 {
             self.emit(add_imm(idx as u32, a_reg as u32, size - 1));
             self.emit(ubfx(idx as u32, idx as u32, 12, 11));
@@ -489,16 +512,13 @@ impl<'a> Tr<'a> {
         self.emit(0); // cbnz tag, cold (patched in finish)
         let branch_reg = tag;
 
-        // Named X15..X17 come in after the branch (which clobbers X15 with
-        // the resume address when it misses).
-        let mut have = 0u32;
+        // Named X15..X17 come back after the branch: on a miss, the slow
+        // stub and the resume path clobber them.
         for r in 15..=17u8 {
             if named & (1 << r) != 0 {
                 self.ldr_state(r as u32, off::x(r as usize));
-                have |= 1 << r;
             }
         }
-        let _ = have;
 
         // ---- the access
         match info.kind {
@@ -624,8 +644,11 @@ impl<'a> Tr<'a> {
             let stub_off = abs(cold_base + i * 12);
             let desc = abs(desc_off + i * 32);
             let page_delta = (desc & !0xFFF) - (stub_off & !0xFFF);
-            cold.push(adrp(1, page_delta));
-            cold.push(add_imm(1, 1, (desc & 0xFFF) as u32));
+            // The descriptor pointer travels in X15: a scratch register the
+            // stub and the post-branch reloads already treat as clobbered,
+            // never a guest value the stub would save into the state.
+            cold.push(adrp(15, page_delta));
+            cold.push(add_imm(15, 15, (desc & 0xFFF) as u32));
             cold.push(b(OFF_SLOW as i64 - (stub_off + 8)));
         }
         Ok(BlockOut {

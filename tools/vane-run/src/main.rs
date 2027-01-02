@@ -13,6 +13,7 @@ use vane_abi::process::{Process, ProcessOptions};
 use vane_jit::RunResult;
 
 fn main() {
+    install_segv_reporter();
     let raw: Vec<OsString> = std::env::args_os().collect();
     let mut root: Option<PathBuf> = None;
     let mut verbose = false;
@@ -97,6 +98,41 @@ fn main() {
         RunResult::Error(e) => {
             eprintln!("vane-run: guest stopped: {}", e);
             std::process::exit(1);
+        }
+    }
+}
+
+/// Debug aid: report the faulting address and pc of a host SIGSEGV instead
+/// of dying silently (set VANE_SEGV_REPORT=1).
+fn install_segv_reporter() {
+    if std::env::var_os("VANE_SEGV_REPORT").is_none() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" fn handler(_sig: i32, info: *mut libc::siginfo_t, uctx: *mut libc::c_void) {
+            // SAFETY: the kernel passes valid pointers to the handler.
+            unsafe {
+                let addr = (*info).si_addr();
+                let uc = &*(uctx as *const libc::ucontext_t);
+                let mc = &uc.uc_mcontext;
+                eprintln!(
+                    "vane: host SIGSEGV at addr={:#x} pc={:#x} sp={:#x}",
+                    addr as usize, mc.pc as usize, mc.sp as usize
+                );
+                for r in [1usize, 2, 15, 16, 19, 20, 21, 29, 30] {
+                    eprintln!("  x{} = {:#x}", r, mc.regs[r] as usize);
+                }
+                let _ = uc;
+                libc::_exit(139);
+            }
+        }
+        // SAFETY: sigaction with a valid handler and zeroed mask.
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            sa.sa_sigaction = handler as usize;
+            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
         }
     }
 }
