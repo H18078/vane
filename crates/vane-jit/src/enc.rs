@@ -68,6 +68,11 @@ pub fn sub_shift(rd: u32, rn: u32, rm: u32, shift_type: u32, amount: u32) -> u32
     0xCB00_0000 | (shift_type << 22) | (rm << 16) | ((amount & 63) << 10) | (rn << 5) | rd
 }
 
+/// `eor rd, rn, rm, <shift> #amount`; shift_type: 0 LSL, 1 LSR, 2 ASR, 3 ROR.
+pub fn eor_shift(rd: u32, rn: u32, rm: u32, shift_type: u32, amount: u32) -> u32 {
+    0xCA00_0000 | (shift_type << 22) | (rm << 16) | ((amount & 63) << 10) | (rn << 5) | rd
+}
+
 /// `adds rd, rn, rm` (shifted, LSL #0). `subs xzr, rn, rm` is `cmp`.
 pub fn subs_reg(rd: u32, rn: u32, rm: u32) -> u32 {
     0xEB00_0000 | (rm << 16) | (rn << 5) | rd

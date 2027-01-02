@@ -510,15 +510,27 @@ impl<'a> Tr<'a> {
         // must not run again with whatever the slow stub left in the
         // borrowed registers.
         let retry_idx = self.fast.len();
-        if size > 1 {
-            self.emit(add_imm(idx as u32, a_reg as u32, size - 1));
-            self.emit(ubfx(idx as u32, idx as u32, 12, 11));
+        // Slot = (vpn + (vpn >> 11) + (vpn >> 22)) & 2047, vpn taken from
+        // the page of the access's last byte. Indexing by the low 11 vpn
+        // bits alone lets two hot pages whose numbers differ only above
+        // bit 23 (a stack page and a buffer page, say) evict each other on
+        // every access; the additive fold spreads them. Adjacent vpns always
+        // get different slots, so a page-crossing access still never hits.
+        let vpn_src = if size > 1 {
+            self.emit(add_imm(tag as u32, a_reg as u32, size - 1));
+            tag
         } else {
-            self.emit(ubfx(idx as u32, a_reg as u32, 12, 11));
-        }
-        if store_table {
-            self.emit(add_imm(idx as u32, idx as u32, 2048));
-        }
+            a_reg
+        };
+        self.emit(ubfx(idx as u32, vpn_src as u32, 12, 52)); // idx = vpn
+        self.emit(ubfx(tag as u32, idx as u32, 11, 41)); // tag = vpn >> 11
+        self.emit(add_reg(idx as u32, idx as u32, tag as u32, 0, 0));
+        self.emit(add_reg(idx as u32, idx as u32, tag as u32, 1, 11)); // + vpn >> 22
+        self.emit(ubfx(idx as u32, idx as u32, 0, 11));
+        // Load slots start at 1 and store slots at 2049: slot 0 of the
+        // load table sits just below the state and is a real slot.
+        let base_slot: u32 = if store_table { 2049 } else { 1 };
+        self.emit(add_imm(idx as u32, idx as u32, base_slot));
         // sub idx, sp, idx, lsl #4 (extended register: SP as Rn)
         self.emit(sub_ext(idx as u32, 31, idx as u32, 3, 4));
         self.emit(ldp_x(tag as u32, delta as u32, idx as u32, 0));

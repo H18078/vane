@@ -5,11 +5,11 @@
 //! The dispatcher: finds or translates a block, enters it through the
 //! trampoline, and handles the exit reason it comes back with.
 
+use crate::fxhash::FastMap;
 use crate::slow::{vane_slow_helper, SiteDesc};
 use crate::state::*;
 use crate::tramp::{emit_header, OFF_BLOCKS};
 use crate::translate::{translate, TransErr};
-use std::collections::HashMap;
 use vane_core::space::AddressSpace;
 use vane_host::{flush_icache, JitRegion};
 
@@ -66,9 +66,29 @@ pub enum RunResult {
 pub struct Engine {
     region: JitRegion,
     bump: usize,
-    blocks: HashMap<u64, u64>,
-    pages: HashMap<u64, Vec<u64>>,
+    blocks: FastMap<u64, u64>,
+    pages: FastMap<u64, Vec<u64>>,
     ctx: ThreadContext,
+    exits: u64,
+    translations: u64,
+    flushes: u64,
+}
+
+/// Counters for profiling a run (read with `Engine::stats`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EngineStats {
+    /// Times translated code returned to the dispatcher.
+    pub exits: u64,
+    /// Blocks translated (each one paid for its translation).
+    pub translations: u64,
+    /// Calls into the slow-path memory helper.
+    pub slow: u64,
+    /// TLB entries the slow path filled.
+    pub fill: u64,
+    /// Accesses the slow path performed itself (cross-page loads/stores).
+    pub done: u64,
+    /// Times the block cache and TLB were dropped.
+    pub flushes: u64,
 }
 
 impl Engine {
@@ -77,9 +97,12 @@ impl Engine {
         Ok(Engine {
             region,
             bump: OFF_BLOCKS,
-            blocks: HashMap::new(),
-            pages: HashMap::new(),
+            blocks: FastMap::default(),
+            pages: FastMap::default(),
             ctx: ThreadContext::new(),
+            exits: 0,
+            translations: 0,
+            flushes: 0,
         })
     }
 
@@ -89,6 +112,18 @@ impl Engine {
         // other reference to the context's state can exist and no translated
         // code is running.
         unsafe { self.ctx.state_mut() }
+    }
+
+    /// The profiling counters of this engine.
+    pub fn stats(&self) -> EngineStats {
+        EngineStats {
+            exits: self.exits,
+            translations: self.translations,
+            slow: self.state_ref().stats_slow,
+            fill: self.state_ref().stats_fill,
+            done: self.state_ref().stats_done,
+            flushes: self.flushes,
+        }
     }
 
     /// The guest CPU state, shared.
@@ -101,6 +136,7 @@ impl Engine {
     /// Drop every translated block and empty the TLB. Call after the guest's
     /// address space changed (mmap family, mprotect, ...).
     pub fn flush_translations(&mut self) {
+        self.flushes += 1;
         self.blocks.clear();
         self.pages.clear();
         self.ctx.tlb_flush();
@@ -108,6 +144,7 @@ impl Engine {
 
     /// Drop the blocks of one guest page and empty the TLB (ic ivau, mprotect).
     pub fn invalidate_page(&mut self, addr: u64) {
+        self.flushes += 1;
         let page = addr >> 12;
         if let Some(pcs) = self.pages.remove(&page) {
             for pc in pcs {
@@ -179,6 +216,7 @@ impl Engine {
             // SAFETY: `entry` came from `block_for`, i.e. points into this
             // engine's own region.
             let reason = unsafe { self.enter(entry) };
+            self.exits += 1;
             let next_pc;
             {
                 // SAFETY: translated code has returned; `&mut self` is
@@ -290,6 +328,7 @@ impl Engine {
                     flush_icache(unsafe { self.region.exec().add(off) }, out.total);
                     self.bump = off + out.total;
                     self.blocks.insert(pc, entry);
+                    self.translations += 1;
                     self.pages.entry(pc >> 12).or_default().push(pc);
                     return Ok(entry);
                 }

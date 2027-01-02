@@ -84,33 +84,42 @@ is the host's. The exceptions:
     [ SP - 2*TABLE - 4096, SP - 2*TABLE )   vector save area, misc
     [ SP - 2*TABLE, SP - TABLE )            store TLB   (2048 entries)
     [ SP - TABLE, SP )                      load TLB    (2048 entries)
-    [ SP, SP + 0x200 )                      CpuState (poison entry, X0..X30, fields)
+    [ SP, SP + 0x200 )                      CpuState (X0..X30, fields)
 
 An entry is `{ tag: u64, delta: u64 }`: `tag` is the guest page base
-(`vpn << 12`), `delta = host_page - guest_page`. A hit is:
+(`vpn << 12`), `delta = host_page - guest_page`. Load slot `j` lives at
+`SP - 16*(j + 1)` and store slot `j` at `SP - 16*(j + TLB_ENTRIES + 1)`; the
+extra slot is what lets load slot 0 be a real slot just below the state. A
+hit is:
 
-    ubfx  s1, addr, #12, #11          ; vpn & 2047
-    sub   s1, sp, s1, lsl #4          ; &load_tlb[j]   (j = 0 lands on the poison)
+    ubfx  s1, last, #12, #52          ; vpn of the access's last byte
+    ubfx  s2, s1,   #11, #41          ; vpn >> 11
+    add   s1, s1, s2
+    add   s1, s1, s2, lsr #11         ; + vpn >> 22
+    ubfx  s1, s1,   #0,  #11          ; slot (0..2047)
+    add   s1, s1, #1                  ; + 2049 for the store table
+    sub   s1, sp, s1, lsl #4          ; &slot
     ldp   s2, s3, [s1]                ; tag, delta
     and   s1, addr, #~0xfff
     cmp   s2, s1
     b.ne  cold
     ldr   wt, [addr, s3]              ; the guest's own access, at the host address
 
-Entries are indexed by the **low 11 bits of the vpn**, and the index is taken
-from the page of the access's **last byte** (`addr + size - 1`) while the tag
-is compared with the page of its **first**: an access that crosses a page can
-then never hit, because adjacent pages have adjacent indices and one slot holds
-one tag. The store table's index has 2048 added (one extra `add`), so it sits
-below the load table; the load table's slot 0 is the poison entry at `SP`
-itself (tag `0xffff_ffff_ffff_f000`, which no 48-bit page base can equal).
-The vector save area below both holds `Q0–Q31` when translated code leaves for
-Rust (Rust may clobber every caller-saved vector register).
+Entries are indexed by a **fold of the vpn**, `(vpn + (vpn >> 11) +
+(vpn >> 22)) & 2047`, taken from the page of the access's **last byte**
+(`addr + size - 1`) while the tag is compared with the page of its **first**:
+an access that crosses a page can then never hit, because adjacent pages
+always land in different slots (the fold never maps `vpn` and `vpn + 1` to the
+same slot) and one slot holds one tag. Indexing by the low 11 vpn bits alone
+is not enough: a stack page and a buffer page whose numbers differ only above
+bit 23 then share a slot and evict each other on every access, which turns a
+byte loop into a slow-path call per byte. The vector save area below both
+tables holds `Q0–Q31` when translated code leaves for Rust (Rust may clobber
+every caller-saved vector register).
 
 A load checks the load table, a store the store table; filling an entry is the
 slow path's job, so a TLB hit never needs a permission check: the entry's
-existence is the permission. A page mapped into slot 0 of the load table can
-never be cached there and always takes the slow path — one page in 2048.
+existence is the permission.
 
 ## Blocks, exits, and the dispatcher
 
@@ -269,5 +278,5 @@ with `include/vane.h` and a module map (`import Cvane`).
 
 Single guest process, single thread; static ELFs only; no signals (a fault
 ends the process with 139); no `fork`/`exec`; no vDSO; cross-page atomics and
-structured SIMD load/store are a fault; the load TLB's slot 0 is uncached;
+structured SIMD load/store are a fault;
 `FPCR`/`FPSR` are not saved across exits; `AT_HWCAP` is 0.

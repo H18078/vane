@@ -45,6 +45,9 @@ pub mod off {
     pub const HOST_CTX: usize = 0x150;
     pub const BORROW: usize = 0x158; // eight slots of 8 bytes
     pub const FP_FLAG: usize = 0x198; // non-zero once the guest used FP/SIMD
+    pub const STATS_SLOW: usize = 0x1A0; // slow-path helper calls (profiling)
+    pub const STATS_FILL: usize = 0x1A8; // TLB entry fills
+    pub const STATS_DONE: usize = 0x1B0; // accesses performed by the helper
     #[inline]
     pub const fn x(i: usize) -> usize {
         X0 + i * 8
@@ -78,7 +81,13 @@ pub struct CpuState {
     /// Set by the dispatcher when a block with FP/SIMD instructions is
     /// installed, so vector registers only need saving when they are used.
     pub fp_flag: u64,
-    pub reserved: [u64; 4],
+    /// Number of calls into the slow-path helper (profiling only).
+    pub stats_slow: u64,
+    /// TLB entries filled by the slow path (profiling only).
+    pub stats_fill: u64,
+    /// Accesses the slow path performed itself (profiling only).
+    pub stats_done: u64,
+    pub reserved: [u64; 1],
 }
 
 // The JIT's emitted code depends on these offsets.
@@ -95,6 +104,9 @@ const _: () = assert!(std::mem::offset_of!(CpuState, slow_resume) == off::SLOW_R
 const _: () = assert!(std::mem::offset_of!(CpuState, host_ctx) == off::HOST_CTX);
 const _: () = assert!(std::mem::offset_of!(CpuState, borrow) == off::BORROW);
 const _: () = assert!(std::mem::offset_of!(CpuState, fp_flag) == off::FP_FLAG);
+const _: () = assert!(std::mem::offset_of!(CpuState, stats_slow) == off::STATS_SLOW);
+const _: () = assert!(std::mem::offset_of!(CpuState, stats_fill) == off::STATS_FILL);
+const _: () = assert!(std::mem::offset_of!(CpuState, stats_done) == off::STATS_DONE);
 const _: () = assert!(std::mem::size_of::<CpuState>() <= 0x1F8);
 
 impl CpuState {
@@ -114,7 +126,10 @@ impl CpuState {
             host_ctx: 0,
             borrow: [0; 8],
             fp_flag: 0,
-            reserved: [0; 4],
+            stats_slow: 0,
+            stats_fill: 0,
+            stats_done: 0,
+            reserved: [0; 1],
         }
     }
 }
@@ -200,10 +215,14 @@ impl ThreadContext {
     }
 
     /// Make every TLB slot miss.
+    ///
+    /// Load slot `j` lives at `SP - 16*(j + 1)` and store slot `j` at
+    /// `SP - 16*(j + TLB_ENTRIES + 1)`, so the tables fill
+    /// `[SP - 2*TLB_TABLE, SP)`; this loop poisons every one of them.
     pub fn tlb_flush(&mut self) {
         // SAFETY: both TLB tables live inside the allocation below
         // STATE_OFF; every access is a 16-byte-strided pair of u64 writes
-        // within those tables, and the poison slot is a field of CpuState.
+        // within those tables.
         unsafe {
             let base = self.raw.as_ptr();
             let table = base.add(STATE_OFF - 2 * TLB_TABLE);
@@ -212,9 +231,6 @@ impl ThreadContext {
                 *ent = POISON_TAG;
                 *ent.add(1) = 0;
             }
-            // The poison slot at SP (load TLB slot 0) too.
-            let st = self.state();
-            (*st).poison = [POISON_TAG, 0];
         }
     }
 }

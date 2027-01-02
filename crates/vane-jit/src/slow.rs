@@ -32,6 +32,8 @@ const _: () = assert!(std::mem::size_of::<SiteDesc>() == 32);
 #[no_mangle]
 pub unsafe extern "C" fn vane_slow_helper(state: *mut CpuState, desc: *const SiteDesc) -> u64 {
     let st = &mut *state;
+    st.stats_slow += 1;
+
     let d = &*desc;
     if d.kind != 0 {
         return 0;
@@ -122,16 +124,12 @@ fn slow_mem(st: &mut CpuState, d: &SiteDesc, info: &MemInfo) -> u64 {
         Access::Store => PERM_W,
         Access::Atomic => PERM_R | PERM_W,
     };
-    let j = (first & (TLB_ENTRIES as u64 - 1)) as usize;
 
     if first == last {
         match space.lookup(first, need) {
             Ok(res) => {
-                if info.access == Access::Load && j == 0 {
-                    // Load TLB slot 0 is the poison entry; it cannot be cached.
-                    return emulate_or_fault(st, space, d, info, addr, wb, w);
-                }
                 fill_tlb(st, space, first, res.frame, res.perms);
+                st.stats_fill += 1;
                 return d.retry;
             }
             Err(f) => return slow_fault(st, d, f.addr, info.access),
@@ -155,6 +153,7 @@ fn emulate_or_fault(
     match emulate(st, space, info, addr, w) {
         Ok(()) => {
             apply_wb(st, wb);
+            st.stats_done += 1;
             d.done
         }
         Err(a) => slow_fault(st, d, a, info.access),
@@ -306,25 +305,62 @@ fn vec_read(st: &mut CpuState, r: u8, out: &mut [u8]) {
     }
 }
 
+/// TLB slot for a page number: `(vpn + (vpn >> 11) + (vpn >> 22)) &
+/// (TLB_ENTRIES - 1)`. The fast path computes the same value; the fold keeps
+/// pages that differ only in high bits from colliding, and adjacent pages
+/// never share a slot.
+fn tlb_index(vpn: u64) -> usize {
+    (vpn.wrapping_add(vpn >> 11).wrapping_add(vpn >> 22) & (TLB_ENTRIES as u64 - 1)) as usize
+}
+
 fn fill_tlb(st: &mut CpuState, space: &AddressSpace, vpn: u64, frame: u32, perms: u8) {
-    let j = (vpn & (TLB_ENTRIES as u64 - 1)) as usize;
+    let j = tlb_index(vpn);
     let sp = st as *mut CpuState as *mut u8;
     let tag = vpn << 12;
     let delta = space.arena.addr(frame).wrapping_sub(tag);
-    // SAFETY: load slots sit at sp - 16*j and store slots at
-    // sp - 16*(j + TLB_ENTRIES). With j < TLB_ENTRIES both are inside the
-    // thread context's two TLB tables below the state; the tag/delta pair
-    // is written as two u64s at a 16-byte-aligned address.
+    // SAFETY: load slots sit at sp - 16*(j + 1) and store slots at
+    // sp - 16*(j + TLB_ENTRIES + 1). With j < TLB_ENTRIES both are inside
+    // the thread context's two TLB tables below the state (the lowest store
+    // slot ends at STATE_OFF - 2*TLB_TABLE relative to the context base);
+    // the tag/delta pair is written as two u64s at a 16-byte-aligned
+    // address.
     unsafe {
-        if perms & PERM_R != 0 && j != 0 {
-            let e = sp.sub(16 * j) as *mut u64;
+        if perms & PERM_R != 0 {
+            let e = sp.sub(16 * (j + 1)) as *mut u64;
             ptr::write_unaligned(e, tag);
             ptr::write_unaligned(e.add(1), delta);
         }
         if perms & PERM_W != 0 {
-            let e = sp.sub(16 * (j + TLB_ENTRIES)) as *mut u64;
+            let e = sp.sub(16 * (j + TLB_ENTRIES + 1)) as *mut u64;
             ptr::write_unaligned(e, tag);
             ptr::write_unaligned(e.add(1), delta);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adjacent_pages_never_share_a_slot() {
+        for vpn in 0..(1u64 << 22) {
+            assert_ne!(
+                tlb_index(vpn),
+                tlb_index(vpn + 1),
+                "vpn {:#x} collides with its neighbour",
+                vpn
+            );
+        }
+    }
+
+    #[test]
+    fn fold_spreads_high_bits() {
+        // Stack and buffer pages that differ only above bit 23 must not
+        // hash to the same slot.
+        let a = 0x7efffffff000u64 >> 12;
+        let b = 0x7fffeffff000u64 >> 12;
+        assert_eq!(a & 2047, b & 2047);
+        assert_ne!(tlb_index(a), tlb_index(b));
     }
 }

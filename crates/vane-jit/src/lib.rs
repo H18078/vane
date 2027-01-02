@@ -8,6 +8,7 @@
 pub mod decode;
 pub mod enc;
 pub mod engine;
+pub mod fxhash;
 pub mod slow;
 pub mod state;
 pub mod tramp;

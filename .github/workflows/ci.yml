@@ -32,7 +32,7 @@ jobs:
       - run: |
           mkdir -p /tmp/benrt/bin
           musl-gcc -static -O2 -o /tmp/benrt/bin/hello tests/guest/hello.c
-          ./target/release/vane-bench --root /tmp/benrt --runs 5 /bin/hello
+          VANE_STATS=1 ./target/release/vane-bench --root /tmp/benrt --runs 5 /bin/hello
 
   test-darwin-arm64:
     runs-on: macos-15

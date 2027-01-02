@@ -93,7 +93,15 @@ fn main() {
         }
     };
     p.env.verbose = verbose;
-    match p.run() {
+    let result = p.run();
+    if std::env::var_os("VANE_STATS").is_some() {
+        let s = p.engine.stats();
+        eprintln!(
+            "vane-stats: exits={} translations={} slow={} fill={} done={} flushes={}",
+            s.exits, s.translations, s.slow, s.fill, s.done, s.flushes
+        );
+    }
+    match result {
         RunResult::Exited(c) => std::process::exit(c),
         RunResult::Error(e) => {
             eprintln!("vane-run: guest stopped: {}", e);

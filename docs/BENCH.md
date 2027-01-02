@@ -27,9 +27,27 @@ Each run is a full `Process::new` + `run` (ELF load, stack setup, translation, e
   the first blocks.
 - Byte-processing workloads are currently far from native speed (hundreds of
   times slower than the same static binary run directly). That gap is what
-  the speed milestone in `docs/PLAN.md` is for; the next step is profiling
-  where time goes (translation vs slow-path entries vs block exits) before
-  changing the engine.
+  the speed milestone in `docs/PLAN.md` is for.
+- The table above predates the TLB index fix below; the workloads will be
+  re-recorded.
+- Profiling: `VANE_STATS=1 vane-run ...` (or `vane-bench`) prints
+  `exits` (times translated code returned to the dispatcher), `translations`
+  (blocks translated), `slow` (slow-path helper calls), `fill` (TLB entries
+  filled), `done` (accesses the helper performed itself) and `flushes`
+  (block cache dropped). The CI `test-linux-arm64` job prints this line as
+  `vane-stats`.
+- Fix (2027-01-02): byte loops were calling the slow path once per byte
+  (`wc -l` on a 612 KB file: `slow=1,230,470`, all of them TLB fills) even
+  though only two pages were hot. The TLB was indexed by the low 11 bits of
+  the vpn, and the guest stack page and buffer page sat on the same slot
+  (`...ff000` each), so every access evicted the other's entry. The load
+  table's slot 0 was also unusable (it overlapped `CpuState`), so a page that
+  indexed to 0 was always emulated by the helper. The index is now the fold
+  `(vpn + (vpn >> 11) + (vpn >> 22)) & 2047` (adjacent pages never collide,
+  so page-crossing accesses still always miss) and both tables have all 2048
+  slots. Same workload after: `slow=43`. `sha256sum` went from `slow=84` to
+  `66`; its remaining cost is block exits (`exits=1,965,444`, about three
+  per input byte), which is the next target.
 - Known issue (2027-01-02): `busybox sort` on a 1.2 MB input stops with a
   guest fault (write to an unmapped heap address right after a `brk` growth);
   the memory layer passes the same sequence in isolation, so the fault path
