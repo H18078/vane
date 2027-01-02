@@ -31,10 +31,11 @@ fetch_busybox() {
     mkdir -p "$dest/apk"
     curl -fsSL -o "$dest/apk/APKINDEX.tar.gz" "$base/APKINDEX.tar.gz" || return 1
     ver=$(tar xzf "$dest/apk/APKINDEX.tar.gz" -O APKINDEX 2>/dev/null | awk '
-        BEGIN { RS = "" }
-        /^P:busybox-static$/ {
-            for (i = 1; i <= NF; i++)
-                if ($i ~ /^V:/) { sub(/^V:/, "", $i); print $i }
+        BEGIN { RS = "\n\n" }
+        $0 ~ /(^|\n)P:busybox-static(\n|$)/ {
+            n = split($0, lines, "\n")
+            for (i = 1; i <= n; i++)
+                if (lines[i] ~ /^V:/) { sub(/^V:/, "", lines[i]); print lines[i] }
         }' | head -1)
     [ -n "$ver" ] || return 1
     curl -fsSL -o "$dest/apk/bb.apk" "$base/busybox-static-$ver.apk" || return 1
