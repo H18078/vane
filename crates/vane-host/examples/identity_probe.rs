@@ -32,6 +32,59 @@ fn main() {
     ] {
         probe(name, base, len, page);
     }
+    // How large a single window can get at a free base (a 1 TiB base was the
+    // first free hole on the macOS runner). Node/V8 reserves ~128 GiB of
+    // lazy PROT_NONE address space; an identity window must hold that.
+    for (name, base, len) in [
+        ("wide_1t_16g", 0x100_0000_0000usize, 16 << 30),
+        ("wide_1t_64g", 0x100_0000_0000, 64 << 30),
+        ("wide_1t_128g", 0x100_0000_0000, 128 << 30),
+        ("wide_1t_256g", 0x100_0000_0000, 256 << 30),
+        ("wide_1t_1t", 0x100_0000_0000, 1024 << 30),
+        ("wide_1t_4t", 0x100_0000_0000, 4096 << 30),
+        ("wide_16t_1t", 0x1000_0000_0000, 1024 << 30),
+    ] {
+        probe(name, base, len, page);
+    }
+    // V8-shaped pieces: a 4 GiB-aligned pointer cage, a readable zero page at
+    // address 0 (frames that mprotect it must win), and rlimits.
+    probe("cage_4g_aligned", 0x1_0000_0000, 4 << 30, page);
+    {
+        // SAFETY: mapping one readable page at address 0, if the kernel
+        // allows it; it is unmapped right after.
+        let guard = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                page,
+                libc::PROT_READ,
+                libc::MAP_PRIVATE | libc::MAP_ANON | libc::MAP_FIXED,
+                -1,
+                0,
+            )
+        };
+        if guard == libc::MAP_FAILED {
+            println!(
+                "guard_at_0=errno {:?}",
+                std::io::Error::last_os_error().raw_os_error()
+            );
+        } else {
+            println!("guard_at_0=ok addr={:#x}", guard as usize);
+            // SAFETY: the page was just mapped above.
+            unsafe { libc::munmap(guard, page) };
+        }
+    }
+    {
+        let mut rl = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `getrlimit` writes into a valid `rlimit`.
+        let r = unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) };
+        if r == 0 {
+            println!("nofile_soft={} nofile_hard={}", rl.rlim_cur, rl.rlim_max);
+        }
+    }
+    thread_probe();
 
     // What granularity does mprotect accept? Linux hosts round at 4 KiB,
     // Darwin hosts at 16 KiB; an unaligned call fails with EINVAL there.
@@ -40,7 +93,7 @@ fn main() {
     let m = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
-            4 * page,
+            8 * page,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_PRIVATE | libc::MAP_ANON,
             -1,
@@ -53,7 +106,7 @@ fn main() {
     }
     for step in [1usize, 2, 4] {
         // SAFETY: `m` is a live mapping of `4 * page` bytes and
-        // `step * page <= 4 * page`.
+        // `step * page + page <= 8 * page`.
         let r = unsafe {
             libc::mprotect(
                 m.cast::<u8>().add(step * page).cast(),
@@ -69,7 +122,7 @@ fn main() {
         println!("mprotect_at_{}_pages={}", step, res);
     }
     // SAFETY: `m` is the mapping made above.
-    unsafe { libc::munmap(m, 4 * page) };
+    unsafe { libc::munmap(m, 8 * page) };
 }
 
 fn probe(name: &str, base: usize, len: usize, page: usize) {
@@ -122,4 +175,37 @@ fn probe(name: &str, base: usize, len: usize, page: usize) {
     }
     // SAFETY: `r` is the mapping made above.
     unsafe { libc::munmap(r, len) };
+}
+
+fn thread_probe() {
+    // How many pthreads can exist at once with a small stack (each guest
+    // thread is a host pthread in the identity design).
+    use std::sync::{Arc, Condvar, Mutex};
+    let gate = Arc::new((Mutex::new(false), Condvar::new()));
+    let mut handles = Vec::new();
+    for _ in 0..512 {
+        let gate = gate.clone();
+        let spawned = std::thread::Builder::new()
+            .stack_size(128 * 1024)
+            .spawn(move || {
+                let (lock, cv) = &*gate;
+                let mut open = lock.lock().unwrap();
+                while !*open {
+                    open = cv.wait(open).unwrap();
+                }
+            });
+        match spawned {
+            Ok(h) => handles.push(h),
+            Err(_) => break,
+        }
+    }
+    println!("threads_created={}", handles.len());
+    {
+        let (lock, cv) = &*gate;
+        *lock.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    for h in handles {
+        let _ = h.join();
+    }
 }
