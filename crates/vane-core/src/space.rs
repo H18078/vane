@@ -872,6 +872,16 @@ impl AddressSpace {
     }
 }
 
+impl Drop for AddressSpace {
+    fn drop(&mut self) {
+        if let Some((base, len)) = self.window {
+            // SAFETY: the window is this space's own reservation; dropping
+            // the space drops every guest mapping inside it.
+            unsafe { libc::munmap(base as *mut libc::c_void, len as usize) };
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
