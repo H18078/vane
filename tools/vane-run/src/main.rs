@@ -130,7 +130,7 @@ fn install_segv_reporter() {
         // SAFETY: sigaction with a valid handler and zeroed mask.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
-            sa.sa_sigaction = handler as usize;
+            sa.sa_sigaction = handler as *const () as usize;
             sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
             libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
         }
