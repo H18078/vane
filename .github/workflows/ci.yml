@@ -23,6 +23,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
       - run: cargo build --workspace
+      - run: cargo run --release -q --example identity_probe -p vane-host
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: CC=musl-gcc tests/run-guest-tests.sh ./target/debug/vane-run
       - run: CC=musl-gcc tests/run-c-smoke.sh
@@ -49,5 +50,6 @@ jobs:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - run: cargo test --workspace
       - run: cargo build --workspace
+      - run: cargo run --release -q --example identity_probe -p vane-host
       - run: tools/xcframework.sh
       - run: test -d dist/Vane.xcframework
