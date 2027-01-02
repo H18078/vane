@@ -11,6 +11,11 @@ Debian、Ubuntu glibc rootfs），多进程、线程、信号、epoll、pty、so
 本文取代 v0.1 的 framed-only 设计。v0.1 已实现的部分（拷贝 JIT、慢路径、
 jump cache、软件页表/TLB 原型）保留并按下文改造。
 
+> **阅读说明（定稿）**：§10 与 §11 是最终定稿。冲突时以 §10/§11 为准：
+> iOS 无 extended-VA 权限 ⇒ **Compat 是 iOS 唯一主后端**；Direct 只作
+> macOS/Linux 桌面与“探针证明有洞”的可选加速。§0–§8 中“进程默认整体
+> Direct”的措辞请按此理解。
+
 ---
 
 ## 0. 四条原则与不变量
@@ -633,3 +638,133 @@ agent 工具（大量 fork/spawn `bash/rg/git`、pty TUI、网络、文件监听
   stretch > 其它。
 - 文件读入 backing（无零拷贝）是 I/O 密集负载（npm/git/gcc）的额外
   拷贝成本；VA 预算允许时优先走文件 chunk mmap 路径。
+
+---
+
+## 11. 最终设计（定稿，一页版）
+
+范围：**宿主进程内的“无内核 Linux”** —— 对 guest 暴露完整的 Linux arm64
+用户态接口（syscall + 文件视图 + 进程/线程/信号 + 地址空间语义），不模拟
+EL1、硬件页表、设备、驱动、内核调度器；物理页、文件、socket、pty、线程
+调度、时钟、随机数全部用 Darwin 原语。目标：**快 + 像一台真 Linux**。
+
+### 11.1 分层（只有四个 crate，职责单一）
+
+| 层 | 职责 | 关键决定 |
+|---|---|---|
+| `vane-jit` 执行层 | 把 guest arm64 指令变成宿主可执行代码 | 拷贝 JIT；ALU/分支/FP/SIMD 原样发射；链式分支 + BL/RET 栈 + 间接分支缓存；svc 按 `x8` 常量直链原生桩；自修改代码按页失效 |
+| `vane-core` 内存层 | Linux 地址空间语义（VMA/权限/共享/文件/COW/缺页） | 每进程一种模式：**iOS=Compat（软件页表 + TLB）；桌面=Direct（identity 窗口）优先，放不下→Compat**；统一 16 KiB 页；物理页交 Darwin |
+| `vane-abi` 假内核 | Linux ABI：进程/线程/信号/futex/epoll/pty/socket/VFS/proc/dev | 自管对等语义（futex、信号队列、epoll），其余薄翻译到宿主；**unknown → ENOSYS，绝不静默成功** |
+| `vane-host` 宿主层 | Darwin 原语薄封装 | mmap/mprotect/MAP_JIT、Mach VM `vm_copy`/`vm_remap`（COW fork）、pthread、kqueue、socket、posix_openpt、getentropy、clock |
+
+### 11.2 执行层（性能所在，逐条）
+
+1. 按 guest 页翻译成宿主块，放 **64–256 MiB 可增长 MAP_JIT 代码区**
+   （iOS 没有 extended-VA，不学 crate 默认 1 GiB）；**epoch 回收**
+   （flush/invalidate 时换代号，满了整批回收）。
+2. 只有**语义真不同**的指令改写：SP 对齐约束、X18、`TPIDR_EL0`
+   （guest TLS ↔ 每线程槽）、需要检查的访存（仅 Compat）、svc。
+   其余（含 atomics/LSE、FP/SIMD、条件分支）**原样发射**。
+3. **链式分支**：块尾把目标块地址直接写进宿主 `b`/`b.cond`（回填）；
+   跨块不返 Rust；`ic ivau`/unmap/flush 按页失效链。
+4. **BL/RET 返回地址栈**：call/ret 配对走宿主 `bl`/`ret` 或影子栈。
+5. **间接分支**：调用点/块尾 inline cache（（guest pc → 宿主块）小表），
+   当前 jump cache 是其原型。
+6. **svc 原生桩**：翻译期追踪 `x8` 常量 → 直链每 syscall 专用桩
+   （只存 caller-saved 需要项、直接进 Rust、内联 errno）；追踪不到走
+   通用分派。
+7. **同步异常**：宿主 SIGSEGV/SIGBUS/SIGILL/SIGFPE handler 借故障 PC
+   找回 guest PC/故障类型，按 Linux `si_code` 语义处理：转成 guest
+   SIGSEGV（精确 rt_sigframe）或返回 EFAULT/ENOMEM。
+8. **Compat 快路径 = 6 条检查 + 大 TLB**：每线程 8192–16384 项带 ASID、
+   折叠索引防冲突、统一慢路径、stretch（慢路径补齐同一页后续访问）；
+   8192 TLB 用 128 KiB/线程。`mprotect/munmap/ic ivau` 按页失效。
+
+### 11.3 内存层（iOS 与桌面的一致抽象）
+
+- **统一 VMA 表**（地址、长度、prot、共享/私有、匿名/文件、名字）+
+  后端解析出“宿主地址”。两种后端只在**每进程维度**选择，不静默降级：
+  - **Compat（iOS 唯一主后端）**：48 位 4 级软件页表，`PROT_NONE`
+    / 超大保留（V8 128 GiB、Go arena）只写 VMA，零宿主 VA 成本；
+    backing = **有界宿主池**（启动探针定 `backing_pool_bytes`，16 KiB
+    帧，池满 ENOMEM/回收）；文件映射两档：VA 够→宿主 `mmap(file)`
+    chunk（零拷贝、page cache 共享），不够→按需读入 backing 帧；
+    `madvise(DONTNEED)` 归还帧；Drop / munmap 回收。
+  - **Direct（macOS/Linux 桌面默认；iOS 仅在探针发现足够大空闲 VA
+    洞时可选）**：identity 窗口内 guest VA == host VA，宿主 MMU 零检查
+    翻译；窗口内做 4 GiB 对齐切片池；窗口外/需要 4K 粒度/地址固定的
+    进程走 Compat；exec/fork 是重新选择的边界点。已实现，保留。
+- **统一 16 KiB 页**全平台（`AT_PAGESZ=16384`）；guest 二进制要求
+  PIE（static-PIE 或动态 ld.so），ET_EXEC 不可重定位。
+- **fork/COW 交给 Mach VM**：`vm_copy`/`vm_remap` 内核级 COW 共享父页
+  （Direct 父进程不被复制；Compat 的宿主 backing 帧同理）；
+  `clone(CLONE_VM|CLONE_VFORK)`/`posix_spawn` 共享父空间到 exec 零拷贝。
+- **预算与探针**：启动时 `mmap` hint 试洞 + 页面大小 + 可用额度
+  （`os_proc_available_memory`）→ 定 `code_bytes` 与
+  `backing_pool_bytes`，两者之和 ≤ min(App 可用 VA, jetsam 额度)。
+  `/proc/meminfo`、`sysinfo` 报 **App 可用额度**（不是设备物理内存），
+  防止 V8 按 7.5 GB 设堆被 jetsam 杀。
+
+### 11.4 假内核（“像真 Linux”的全部内容）
+
+- **进程/线程**：guest 进程 = 地址空间 + 线程组；线程 = 宿主 pthread
+  （TCB：CpuState、TLB、信号屏蔽/待处理位图、TLS 槽、futex/robust
+  list、clear_child_tid）。`clone/clone3/fork/vfork/execve/execveat/
+  wait4/exit/exit_group/gettid/set_tid_address`；zombie、进程组/会话、
+  `kill/tgkill` 路由到自管信号队列。
+- **信号**：自管队列 + 精确 guest `rt_sigframe`（`rt_sigreturn`、
+  sigaltstack、siginfo 的 si_code/si_addr/si_pid）；投递点=系统调用
+  出口 + 块回边检查 pending 标志（零成本无信号时）；阻塞中的 syscall
+  被信号打断 → EINTR；宿主信号只用于故障捕获与给阻塞线程的唤醒。
+- **同步**：`futex` 自管（guest 共享内存本就在宿主内存：原子 CAS +
+  每等待者 parker/promise；支持 WAIT/WAKE/PRIVATE/BITSET/ROBUST）；
+  `epoll` 按 Linux 语义自管（fd 表 + 就绪队列），事件源用宿主
+  kqueue/自管 edge 模拟；`eventfd/timerfd/pipe2/signalfd`（简化）。
+- **文件系统**：rootfs 是真实目录（Alpine/Debian/Ubuntu 直通），
+  VFS 层把 guest 绝对路径解析到 rootfs 根 + bind mount；**fd 虚拟化**
+  （guest fd ↔ 宿主 fd 表，管 CLOEXEC/dup/fcntl/O_NONBLOCK/offset/
+  flock/权限位）；合成 `/proc`（self/{exe,maps,fd,root,cwd,environ,
+  stat,status}、cpuinfo、meminfo、loadavg、stat、uptime）、
+  `/dev/{null,zero,full,random,urandom,tty,ptmx,fd,pts/,shm/}`；
+  `statfs/fstatfs/getcwd/chdir/mkdir/rename/unlink/symlink/readlink/
+  utimensat/statx`（缺则回落 `fstatat+newfstatat`）。
+- **终端**：宿主 `posix_openpt/grantpt/unlockpt` 出 pty；合成
+  `/dev/pts/N`、控制终端 `/dev/tty`；termios ↔ Darwin termios 结构
+  翻译，`TIOCGWINSZ/TIOCSWINSZ/TIOCSCTTY/TIOCSPGRP`；这是 Claude Code
+  和 Codex TUI 的命脉。
+- **网络**：guest socket 直通宿主 socket（fd 虚拟化统一管）；AF_UNIX
+  路径重映射到 rootfs；DNS 由 guest libc 自己发报文（socket 已通），
+  `/etc/resolv.conf` 由 rootfs 提供。
+- **杂项**：`clock_gettime/gettimeofday/nanosleep/clock_nanosleep`、
+  `getrandom`→getentropy、`uname`（报 Linux arm64）、`sysinfo`、
+  `getrlimit/prlimit`、`sysctl` 最小集、`getuid…`（沙箱内映射/root
+  伪装）、`rseq/restart_syscall` 桩。
+- **ENOSYS 清单（诚实返回，绝不假装成功）**：`seccomp`、`landlock`、
+  `unshare/setns`、`ptrace`、`io_uring`、`perf_event_open`、`bpf`、
+  `kexec`、`mount`（除 bind 外的内核挂载）；验证过 Codex 对
+  landlock/seccomp ENOSYS 会回落；glibc 对 `clone3/rseq/statx/
+  close_range` 的 ENOSYS 回落路径要逐一验证。
+
+### 11.5 性能预期（与验收）
+
+| 场景 | 预期 | 说明 |
+|---|---|---|
+| 桌面 Direct（macOS/Linux） | 1.1–1.3× 原生 | 宿主 MMU 翻译，访存零检查 |
+| iOS Compat | 计算/访存 1.5–2.5×，Node 2–3× | 6 条 TLB 检查 + 链式分支摊薄；仍远快于 iSH 解释器（3–30×） |
+| iOS 优化优先级 | svc 原生桩/ spawn 成本 > 链式分支 + BL/RET > TLB 6 条 + stretch | spawn 每次都发生（agent 的 bash/rg/git） |
+
+验收只看真实软件行为：busybox、14 个 guest 测试、gcc/make、git、npm、
+python、Alpine/Debian/Ubuntu node、Claude Code（TUI/raw termios/
+SIGWINCH/嵌 rg/MCP 子进程）、Codex CLI（Rust + TUI + seccomp/landlock
+探测）、`bash -c` 子进程树、pty 交互。
+
+### 11.6 工程顺序（与 §9 一致，落到最终方案）
+
+1. **先让 ABI 主线在桌面跑通**（现有 framed 版 + Darwin mmap backing +
+   Mach VM COW fork）：Alpine → node → npm → `bash -c` 子进程 →
+   Claude Code / Codex TUI。
+2. 线程/futex/robust/TLS + 信号队列 + rt_sigframe；pty/termios；epoll。
+3. 执行层提速：TLB 检查 11→6 条 + stretch + 链式分支 + BL/RET 配对 +
+   svc 原生桩；`/proc` 最小集与内存预算口径。
+4. iOS 整合：Compat 主后端（有界 backing 池、JIT 区 64–256 MiB）、
+   探针定预算、真机验收；Direct 保持桌面默认与 iOS 可选。
