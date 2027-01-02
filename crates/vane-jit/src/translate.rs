@@ -648,7 +648,15 @@ impl<'a> Tr<'a> {
             }
         }
 
-        if self.identity {
+        // Exclusives and LSE atomics stay on the checked path: the slow path
+        // emulates them with host atomics, so the engine never executes an
+        // LSE instruction the host CPU may not implement.
+        let identity_access = matches!(info.kind, MKind::Single { .. })
+            || matches!(
+                info.kind,
+                MKind::Raw { pair: true, .. } | MKind::Raw { v: true, .. }
+            );
+        if self.identity && identity_access {
             // Identity: the computed guest address is the host address.
             self.sync_named(named);
             self.emit_host_access(info, a_reg, b18, has_rs);
