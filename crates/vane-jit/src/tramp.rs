@@ -1,0 +1,329 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! The fixed code at the start of a JIT region: the trampoline that enters
+//! guest code, the epilogue every block exits through, the helper trampoline,
+//! and the shared slow-path stub.
+
+use crate::enc::*;
+use crate::state::{off, TLB_TABLE};
+use vane_host::JitRegion;
+
+pub const OFF_TRAMPOLINE: usize = 0x000;
+pub const OFF_EPILOGUE: usize = 0x200;
+pub const OFF_HELPER_TRAMP: usize = 0x400;
+pub const OFF_SLOW: usize = 0x420;
+pub const OFF_BLOCKS: usize = 0x1000;
+
+const VEC_DELTA: u32 = (2 * TLB_TABLE + 512) as u32; // 0x10200
+
+struct Code {
+    words: Vec<u32>,
+}
+
+impl Code {
+    fn new() -> Code {
+        Code { words: vec![0; OFF_BLOCKS / 4] }
+    }
+
+    fn at(&self, byte_off: usize) -> usize {
+        byte_off / 4
+    }
+
+    fn put(&mut self, byte_off: usize, w: u32) {
+        let i = self.at(byte_off);
+        self.words[i] = w;
+    }
+}
+
+fn emit_save_gprs(c: &mut Code, mut at: usize) -> usize {
+    let pairs: [(u32, u32, usize); 7] = [
+        (0, 1, off::x(0)),
+        (2, 3, off::x(2)),
+        (4, 5, off::x(4)),
+        (6, 7, off::x(6)),
+        (8, 9, off::x(8)),
+        (10, 11, off::x(10)),
+        (12, 13, off::x(12)),
+    ];
+    for (a, b, off) in pairs {
+        c.put(at, stp_x(a, b, 31, off as i32));
+        at += 4;
+    }
+    c.put(at, str_x(14, 31, off::x(14) as u32));
+    at += 4;
+    let hpairs: [(u32, u32, usize); 6] = [
+        (19, 20, off::x(19)),
+        (21, 22, off::x(21)),
+        (23, 24, off::x(23)),
+        (25, 26, off::x(25)),
+        (27, 28, off::x(27)),
+        (29, 30, off::x(29)),
+    ];
+    for (a, b, off) in hpairs {
+        c.put(at, stp_x(a, b, 31, off as i32));
+        at += 4;
+    }
+    at
+}
+
+fn emit_load_gprs(c: &mut Code, mut at: usize) -> usize {
+    let pairs: [(u32, usize); 7] = [
+        (0, off::x(0)),
+        (2, off::x(2)),
+        (4, off::x(4)),
+        (6, off::x(6)),
+        (8, off::x(8)),
+        (10, off::x(10)),
+        (12, off::x(12)),
+    ];
+    for (i, off) in pairs {
+        c.put(at, ldp_x(i, i + 1, 31, off as i32));
+        at += 4;
+    }
+    c.put(at, ldr_x(14, 31, off::x(14) as u32));
+    at += 4;
+    let hpairs: [(u32, usize); 6] = [
+        (19, off::x(19)),
+        (21, off::x(21)),
+        (23, off::x(23)),
+        (25, off::x(25)),
+        (27, off::x(27)),
+        (29, off::x(29)),
+    ];
+    for (i, off) in hpairs {
+        c.put(at, ldp_x(i, i + 1, 31, off as i32));
+        at += 4;
+    }
+    at
+}
+
+fn emit_vec_base(c: &mut Code, at: usize, rd: u32) -> usize {
+    let lo = VEC_DELTA & 0xFFFF;
+    let hi = VEC_DELTA >> 16;
+    c.put(at, movz(rd, lo, 0));
+    c.put(at + 4, movk(rd, hi, 16));
+    c.put(at + 8, sub_ext(rd, 31, rd, 3, 0));
+    at + 12
+}
+
+fn emit_save_vecs(c: &mut Code, at: usize) -> usize {
+    let mut at = at;
+    for q in (0..32).step_by(2) {
+        c.put(at, stp_q_post(q, q + 1, 16, 32));
+        at += 4;
+    }
+    at
+}
+
+fn emit_load_vecs(c: &mut Code, at: usize) -> usize {
+    let mut at = at;
+    for q in (0..32).step_by(2) {
+        c.put(at, ldp_q_post(q, q + 1, 16, 32));
+        at += 4;
+    }
+    at
+}
+
+/// Writes the trampoline, epilogue, helper trampoline and slow stub into the
+/// region. `slow_helper` is the address of the Rust slow-path function.
+pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static str> {
+    if region.size < OFF_BLOCKS + 4096 {
+        return Err("JIT region too small");
+    }
+    let mut c = Code::new();
+
+    // ---- trampoline (0x000): x0 = state, x1 = entry
+    {
+        let mut at = OFF_TRAMPOLINE;
+        c.put(at, sub_imm(31, 31, 160));
+        at += 4;
+        let save = [
+            (19u32, 20u32, 0u32),
+            (21, 22, 16),
+            (23, 24, 32),
+            (25, 26, 48),
+            (27, 28, 64),
+            (29, 30, 80),
+        ];
+        for (a, b, off) in save {
+            c.put(at, stp_x(a, b, 31, off as i32));
+            at += 4;
+        }
+        let fsave = [(8u32, 9u32, 96u32), (10, 11, 112), (12, 13, 128), (14, 15, 144)];
+        for (a, b, off) in fsave {
+            c.put(at, stp_d(a, b, 31, off as i32));
+            at += 4;
+        }
+        c.put(at, add_imm(16, 31, 0)); // mov x16, sp
+        at += 4;
+        c.put(at, mov_reg(17, 1)); // x17 = entry
+        at += 4;
+        c.put(at, add_imm(31, 0, 0)); // mov sp, x0
+        at += 4;
+        c.put(at, str_x(16, 31, off::HOST_SP as u32));
+        at += 4;
+        c.put(at, ldr_x(16, 31, off::NZCV as u32));
+        at += 4;
+        c.put(at, msr_nzcv(16));
+        at += 4;
+        at = emit_vec_base(&mut c, at, 16);
+        at = emit_load_vecs(&mut c, at);
+        at = emit_load_gprs(&mut c, at);
+        c.put(at, br(17));
+        at += 4;
+        debug_assert!(at <= OFF_EPILOGUE);
+    }
+
+    // ---- epilogue (0x200)
+    {
+        let mut at = OFF_EPILOGUE;
+        at = emit_save_gprs(&mut c, at);
+        c.put(at, mrs_nzcv(16));
+        at += 4;
+        c.put(at, str_x(16, 31, off::NZCV as u32));
+        at += 4;
+        at = emit_vec_base(&mut c, at, 16);
+        at = emit_save_vecs(&mut c, at);
+        c.put(at, ldr_x(0, 31, off::REASON as u32));
+        at += 4;
+        c.put(at, ldr_x(16, 31, off::HOST_SP as u32));
+        at += 4;
+        c.put(at, add_imm(31, 16, 0)); // mov sp, x16
+        at += 4;
+        let restore = [(19u32, 20u32, 0i32), (21, 22, 16), (23, 24, 32), (25, 26, 48), (27, 28, 64), (29, 30, 80)];
+        for (a, b, off) in restore {
+            c.put(at, ldp_x(a, b, 31, off));
+            at += 4;
+        }
+        let frestore = [(8u32, 9u32, 96i32), (10, 11, 112), (12, 13, 128), (14, 15, 144)];
+        for (a, b, off) in frestore {
+            c.put(at, ldp_d(a, b, 31, off));
+            at += 4;
+        }
+        c.put(at, add_imm(31, 31, 160));
+        at += 4;
+        c.put(at, ret(30));
+        at += 4;
+        debug_assert!(at <= OFF_HELPER_TRAMP);
+    }
+
+    // ---- helper trampoline (0x400): ldr x16, [pc, #8]; br x16; .quad helper
+    {
+        c.put(OFF_HELPER_TRAMP, ldr_lit_x(16, 8));
+        c.put(OFF_HELPER_TRAMP + 4, br(16));
+        c.words[(OFF_HELPER_TRAMP + 8) / 4] = slow_helper as u32;
+        c.words[(OFF_HELPER_TRAMP + 12) / 4] = (slow_helper >> 32) as u32;
+    }
+
+    // ---- generic slow stub (0x420)
+    {
+        let mut at = OFF_SLOW;
+        c.put(at, str_x(1, 31, off::SLOW_RESUME as u32)); // stash desc pointer
+        at += 4;
+        at = emit_save_gprs(&mut c, at);
+        c.put(at, mrs_nzcv(16));
+        at += 4;
+        c.put(at, str_x(16, 31, off::NZCV as u32));
+        at += 4;
+        at = emit_vec_base(&mut c, at, 16);
+        at = emit_save_vecs(&mut c, at);
+        c.put(at, add_imm(0, 31, 0)); // mov x0, sp
+        at += 4;
+        c.put(at, ldr_x(1, 31, off::SLOW_RESUME as u32));
+        at += 4;
+        let bl_pc = at;
+        c.put(at, bl(OFF_HELPER_TRAMP as i64 - bl_pc as i64));
+        at += 4;
+        let cbnz_at = at;
+        at += 4;
+        // fault path: resume = epilogue
+        c.put(at, movz(16, OFF_EPILOGUE as u32, 0));
+        at += 4;
+        c.put(at, str_x(16, 31, off::SLOW_RESUME as u32));
+        at += 4;
+        let b_reload_at = at;
+        at += 4;
+        let ok_at = at;
+        c.put(at, str_x(0, 31, off::SLOW_RESUME as u32));
+        at += 4;
+        let reload_at = at;
+        c.put(at, ldr_x(16, 31, off::NZCV as u32));
+        at += 4;
+        c.put(at, msr_nzcv(16));
+        at += 4;
+        at = emit_vec_base(&mut c, at, 16);
+        at = emit_load_vecs(&mut c, at);
+        at = emit_load_gprs(&mut c, at);
+        c.put(at, ldr_x(15, 31, off::SLOW_RESUME as u32));
+        at += 4;
+        c.put(at, br(15));
+        at += 4;
+        c.words[cbnz_at / 4] = cbnz(true, 0, ok_at as i64 - cbnz_at as i64);
+        c.words[b_reload_at / 4] = b(reload_at as i64 - b_reload_at as i64);
+        debug_assert!(at <= OFF_BLOCKS);
+    }
+
+    // copy into the region through the writable alias
+    unsafe {
+        let dst = region.write as *mut u32;
+        for (i, w) in c.words.iter().enumerate() {
+            dst.add(i).write_unaligned(*w);
+        }
+    }
+    vane_host::flush_icache(region.exec, OFF_BLOCKS);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::CpuState;
+    use std::alloc::{alloc_zeroed, dealloc, Layout};
+
+    fn region() -> (JitRegion, Layout) {
+        let l = Layout::from_size_align(1 << 20, 4096).unwrap();
+        let p = unsafe { alloc_zeroed(l) };
+        (JitRegion { exec: p, write: p, size: 1 << 20 }, l)
+    }
+
+    #[test]
+    fn header_trampoline_round_trip() {
+        let (r, l) = region();
+        extern "C" fn dummy(_st: *mut CpuState, _desc: *const crate::slow::SiteDesc) -> u64 {
+            0
+        }
+        emit_header(r, dummy as usize).unwrap();
+        // A tiny hand-written block at OFF_BLOCKS: exit BRANCH to pc 0x1234.
+        let mut v = vec![];
+        emit_mov64(&mut v, 15, 0x1234);
+        v.push(str_x(15, 31, off::PC as u32));
+        v.push(movz(16, 1, 0));
+        v.push(str_x(16, 31, off::REASON as u32));
+        let b_at = OFF_BLOCKS + v.len() * 4;
+        v.push(b(OFF_EPILOGUE as i64 - b_at as i64));
+        unsafe {
+            let base = (r.write as *mut u32).add(OFF_BLOCKS / 4);
+            for (i, w) in v.iter().enumerate() {
+                base.add(i).write_unaligned(*w);
+            }
+        }
+        vane_host::flush_icache(r.exec, OFF_BLOCKS + 64);
+        let mut ctx = crate::state::ThreadContext::new();
+        {
+            let st = unsafe { ctx.state_mut() };
+            st.x[3] = 0xAAAA;
+            st.sp = 0xDEAD_BEEF;
+            st.nzcv = 0x6000_0000;
+            let enter: extern "C" fn(*mut CpuState, u64) -> u64 = unsafe { std::mem::transmute(r.exec.add(OFF_TRAMPOLINE)) };
+            let reason = enter(st as *mut CpuState, r.exec as u64 + OFF_BLOCKS as u64);
+            assert_eq!(reason, 1);
+            assert_eq!(st.pc, 0x1234);
+            assert_eq!(st.x[3], 0xAAAA, "guest x3 survives the round trip");
+            assert_eq!(st.nzcv, 0x6000_0000);
+            assert_eq!(st.sp, 0xDEAD_BEEF);
+        }
+        unsafe { dealloc(r.exec, l) };
+    }
+}

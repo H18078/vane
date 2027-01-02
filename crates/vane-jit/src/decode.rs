@@ -38,15 +38,10 @@ impl SimpleFields {
     }
 }
 
-fn f(sh: u8, sp: bool) -> Field {
-    Field { shift: sh, sp }
-}
-
 const RD: Field = Field { shift: 0, sp: false };
 const RN: Field = Field { shift: 5, sp: false };
 const RM: Field = Field { shift: 16, sp: false };
 const RA: Field = Field { shift: 10, sp: false };
-const RD_SP: Field = Field { shift: 0, sp: true };
 const RN_SP: Field = Field { shift: 5, sp: true };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -648,7 +643,7 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
     let access = if load { Access::Load } else { Access::Store };
     let kind = MKind::Single { rt, v: v == 1, bytes, signed };
 
-    let mut raw = 0u32;
+    let raw: u32;
     let mode;
     if uoff {
         let unit = if v == 1 && opc >= 2 { 4 } else { size };
@@ -663,8 +658,7 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
         let shift = if s == 1 { size as u8 } else { 0 };
         mode = if rm == 31 { AMode::Base } else { AMode::Reg { rm, option, shift } };
         // The host instruction runs at [Rn, #0]: clear the index register.
-        raw = (w & !(0x1F << 16)) | (31 << 16);
-        raw &= !(0x1F << 5);
+        raw = ((w & !(0x1F << 16)) | (31 << 16)) & !(0x1F << 5);
     } else {
         let imm9 = sign_ext((w >> 12) & 0x1FF, 9);
         let bits = (w >> 10) & 3;
@@ -682,7 +676,6 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
         };
         raw = w & !((0x1FF << 12) | (0x1F << 5));
     }
-    let _ = &mut raw;
     Kind::Mem(MemInfo { access, kind, mode, rn, raw })
 }
 

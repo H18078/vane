@@ -68,8 +68,8 @@ pub struct CpuState {
     pub exit_extra2: u64,
     pub slow_resume: u64,
     pub host_ctx: u64,
-    pub borrow: [u64; 4],
-    pub reserved: [u64; 9],
+    pub borrow: [u64; 8],
+    pub reserved: [u64; 5],
 }
 
 // The JIT's emitted code depends on these offsets.
@@ -102,8 +102,8 @@ impl CpuState {
             exit_extra2: 0,
             slow_resume: 0,
             host_ctx: 0,
-            borrow: [0; 4],
-            reserved: [0; 9],
+            borrow: [0; 8],
+            reserved: [0; 5],
         }
     }
 }

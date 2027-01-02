@@ -71,10 +71,6 @@ pub struct AddressSpace {
     pub brk_limit: u64,
 }
 
-fn align_down(x: u64) -> u64 {
-    x & !PAGE_MASK
-}
-
 fn align_up(x: u64, a: u64) -> u64 {
     (x + a - 1) & !(a - 1)
 }

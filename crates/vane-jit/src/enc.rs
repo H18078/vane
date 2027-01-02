@@ -47,6 +47,18 @@ pub fn sub_imm(rd: u32, rn: u32, imm12: u32) -> u32 {
     0xD100_0000 | (imm12 << 10) | (rn << 5) | rd
 }
 
+/// `add rd, rn, #imm12, lsl #12`.
+pub fn add_imm_sh(rd: u32, rn: u32, imm12: u32) -> u32 {
+    debug_assert!(imm12 <= 0xFFF);
+    0x9140_0000 | (imm12 << 10) | (rn << 5) | rd
+}
+
+/// `sub rd, rn, #imm12, lsl #12`.
+pub fn sub_imm_sh(rd: u32, rn: u32, imm12: u32) -> u32 {
+    debug_assert!(imm12 <= 0xFFF);
+    0xD140_0000 | (imm12 << 10) | (rn << 5) | rd
+}
+
 /// `add rd, rn, rm, <shift> #amount`; shift_type: 0 LSL, 1 LSR, 2 ASR, 3 ROR.
 pub fn add_reg(rd: u32, rn: u32, rm: u32, shift_type: u32, amount: u32) -> u32 {
     0x8B00_0000 | (shift_type << 22) | (rm << 16) | ((amount & 63) << 10) | (rn << 5) | rd
@@ -68,6 +80,11 @@ pub fn cmp(rn: u32, rm: u32) -> u32 {
 /// `add rd, rn, rm, <extend> #shift`: option 0b010 UXTW, 0b011 LSL, 0b110 SXTW, 0b111 SXTX.
 pub fn add_ext(rd: u32, rn: u32, rm: u32, option: u32, shift: u32) -> u32 {
     0x8B20_0000 | (rm << 16) | ((option & 7) << 13) | ((shift & 7) << 10) | (rn << 5) | rd
+}
+
+/// `sub rd, rn, rm, <extend> #shift` (extended register; rn may be SP).
+pub fn sub_ext(rd: u32, rn: u32, rm: u32, option: u32, shift: u32) -> u32 {
+    0xCB20_0000 | (rm << 16) | ((option & 7) << 13) | ((shift & 7) << 10) | (rn << 5) | rd
 }
 
 /// `ubfx rd, rn, #lsb, #width`.
@@ -199,6 +216,17 @@ pub fn ldp_x(rt: u32, rt2: u32, rn: u32, off: i32) -> u32 {
     0xA940_0000 | ((((off / 8) as u32) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
 }
 
+/// `stp dt, dt2, [xn, #off]` (SIMD D pair, signed offset form).
+pub fn stp_d(rt: u32, rt2: u32, rn: u32, off: i32) -> u32 {
+    debug_assert!(off % 8 == 0 && (-512..=504).contains(&off));
+    0x6D00_0000 | ((((off / 8) as u32) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
+}
+
+pub fn ldp_d(rt: u32, rt2: u32, rn: u32, off: i32) -> u32 {
+    debug_assert!(off % 8 == 0 && (-512..=504).contains(&off));
+    0x6D40_0000 | ((((off / 8) as u32) & 0x7F) << 15) | (rt2 << 10) | (rn << 5) | rt
+}
+
 /// `stp qt, qt2, [xn], #bytes` (SIMD Q pair, post-index).
 pub fn stp_q_post(rt: u32, rt2: u32, rn: u32, bytes: u32) -> u32 {
     debug_assert!(bytes % 16 == 0 && bytes <= 1024);
@@ -240,6 +268,8 @@ mod tests {
             (add_reg(0, 1, 2, 0, 0), 0x8b020020),
             (add_reg(0, 1, 2, 0, 3), 0x8b020c20),
             (sub_shift(0, 1, 2, 1, 2), 0xcb420820),
+            (sub_ext(15, 31, 15, 3, 4), 0xcb2f73ef),
+            (sub_ext(16, 31, 16, 3, 0), 0xcb3063f0),
             (add_ext(0, 1, 2, 2, 2), 0x8b224820),
             (add_ext(0, 1, 2, 6, 0), 0x8b22c020),
             (add_ext(0, 31, 1, 3, 0), 0x8b2163e0),
@@ -276,6 +306,11 @@ mod tests {
             (ldst_uoff(2, 0, 1, 0, 1, 4), 0xbd000420), // str s0, [x1, #4]
             (stp_x(0, 1, 31, 16), 0xa90107e0),
             (ldp_x(29, 30, 31, 16), 0xa9417bfd), // offset form
+            (stp_d(8, 9, 31, 96), 0x6d0627e8),
+            (ldp_d(14, 15, 31, 144), 0x6d493fee),
+            (add_imm_sh(0, 1, 0x100), 0x91440020),
+            (sub_imm(31, 31, 160), 0xd10283ff),
+            (ldst_uoff(3, 0, 0, 31, 31, 0x118), 0xf9008fff),
             (stp_q_post(0, 1, 16, 32), 0xac810600),
             (ldp_q_post(0, 1, 16, 32), 0xacc10600),
         ];

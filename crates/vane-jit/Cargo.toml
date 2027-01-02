@@ -9,4 +9,5 @@ publish.workspace = true
 
 [dependencies]
 vane-core.workspace = true
+vane-host.workspace = true
 libc.workspace = true
