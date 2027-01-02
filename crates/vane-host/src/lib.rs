@@ -29,87 +29,87 @@ fn host_errno_to_linux(raw: Errno) -> Errno {
 
 #[cfg(target_vendor = "apple")]
 fn host_errno_to_linux(e: Errno) -> Errno {
-    // Darwin's errno values differ from Linux's for everything the network
-    // stack and the VFS share; a guest must see Linux's numbers.
+    // Darwin's errno values differ from Linux's for a lot of the VFS and
+    // network errors; guests must see Linux's numbers. Inputs are Darwin
+    // `libc` constants, outputs are Linux numbers.
     use libc as d;
-    let out = match e {
-        x if x == d::EPERM => libc::EPERM,
-        x if x == d::ENOENT => libc::ENOENT,
-        x if x == d::ESRCH => libc::ESRCH,
-        x if x == d::EINTR => libc::EINTR,
-        x if x == d::EIO => libc::EIO,
-        x if x == d::ENXIO => libc::ENXIO,
-        x if x == d::E2BIG => libc::E2BIG,
-        x if x == d::ENOEXEC => libc::ENOEXEC,
-        x if x == d::EBADF => libc::EBADF,
-        x if x == d::ECHILD => libc::ECHILD,
-        x if x == d::EDEADLK => libc::EDEADLK,
-        x if x == d::ENOMEM => libc::ENOMEM,
-        x if x == d::EACCES => libc::EACCES,
-        x if x == d::EFAULT => libc::EFAULT,
-        x if x == d::EBUSY => libc::EBUSY,
-        x if x == d::EEXIST => libc::EEXIST,
-        x if x == d::EXDEV => libc::EXDEV,
-        x if x == d::ENODEV => libc::ENODEV,
-        x if x == d::ENOTDIR => libc::ENOTDIR,
-        x if x == d::EISDIR => libc::EISDIR,
-        x if x == d::EINVAL => libc::EINVAL,
-        x if x == d::ENFILE => libc::ENFILE,
-        x if x == d::EMFILE => libc::EMFILE,
-        x if x == d::ENOTTY => libc::ENOTTY,
-        x if x == d::EFBIG => libc::EFBIG,
-        x if x == d::ENOSPC => libc::ENOSPC,
-        x if x == d::ESPIPE => libc::ESPIPE,
-        x if x == d::EROFS => libc::EROFS,
-        x if x == d::EMLINK => libc::EMLINK,
-        x if x == d::EPIPE => libc::EPIPE,
-        x if x == d::EDOM => libc::EDOM,
-        x if x == d::ERANGE => libc::ERANGE,
-        x if x == d::EAGAIN => libc::EAGAIN,
-        x if x == d::EINPROGRESS => libc::EINPROGRESS,
-        x if x == d::EALREADY => libc::EALREADY,
-        x if x == d::EDESTADDRREQ => libc::EDESTADDRREQ,
-        x if x == d::EMSGSIZE => libc::EMSGSIZE,
-        x if x == d::EPROTOTYPE => libc::EPROTOTYPE,
-        x if x == d::ENOPROTOOPT => libc::ENOPROTOOPT,
-        x if x == d::EPROTONOSUPPORT => libc::EPROTONOSUPPORT,
-        x if x == d::EOPNOTSUPP => libc::EOPNOTSUPP,
-        x if x == d::EAFNOSUPPORT => libc::EAFNOSUPPORT,
-        x if x == d::EADDRINUSE => libc::EADDRINUSE,
-        x if x == d::EADDRNOTAVAIL => libc::EADDRNOTAVAIL,
-        x if x == d::ENETDOWN => libc::ENETDOWN,
-        x if x == d::ENETUNREACH => libc::ENETUNREACH,
-        x if x == d::ENETRESET => libc::ENETRESET,
-        x if x == d::ECONNABORTED => libc::ECONNABORTED,
-        x if x == d::ECONNRESET => libc::ECONNRESET,
-        x if x == d::ENOBUFS => libc::ENOBUFS,
-        x if x == d::EISCONN => libc::EISCONN,
-        x if x == d::ENOTCONN => libc::ENOTCONN,
-        x if x == d::ETIMEDOUT => libc::ETIMEDOUT,
-        x if x == d::ECONNREFUSED => libc::ECONNREFUSED,
-        x if x == d::EHOSTDOWN => libc::EHOSTDOWN,
-        x if x == d::EHOSTUNREACH => libc::EHOSTUNREACH,
-        x if x == d::ELOOP => libc::ELOOP,
-        x if x == d::ENAMETOOLONG => libc::ENAMETOOLONG,
-        x if x == d::ENOTEMPTY => libc::ENOTEMPTY,
-        x if x == d::ENOLCK => libc::ENOLCK,
-        x if x == d::ENOSYS => libc::ENOSYS,
-        x if x == d::EOVERFLOW => libc::EOVERFLOW,
-        x if x == d::EILSEQ => libc::EILSEQ,
-        x if x == d::EBADMSG => libc::EBADMSG,
-        x if x == d::EIDRM => libc::EIDRM,
-        x if x == d::ENOMSG => libc::ENOMSG,
-        x if x == d::ESTALE => libc::ESTALE,
-        x if x == d::EDQUOT => libc::EDQUOT,
-        x if x == d::ECANCELED => libc::ECANCELED,
-        x if x == d::EOWNERDEAD => libc::EOWNERDEAD,
-        x if x == d::ENOTRECOVERABLE => libc::ENOTRECOVERABLE,
-        x if x == d::EWOULDBLOCK => libc::EWOULDBLOCK,
-        x if x == d::ENODATA => libc::ENODATA,
-        x if x == d::ETIME => libc::ETIME,
+    match e {
+        x if x == d::EPERM => 1,
+        x if x == d::ENOENT => 2,
+        x if x == d::ESRCH => 3,
+        x if x == d::EINTR => 4,
+        x if x == d::EIO => 5,
+        x if x == d::ENXIO => 6,
+        x if x == d::E2BIG => 7,
+        x if x == d::ENOEXEC => 8,
+        x if x == d::EBADF => 9,
+        x if x == d::ECHILD => 10,
+        x if x == d::EDEADLK => 35,
+        x if x == d::ENOMEM => 12,
+        x if x == d::EACCES => 13,
+        x if x == d::EFAULT => 14,
+        x if x == d::EBUSY => 16,
+        x if x == d::EEXIST => 17,
+        x if x == d::EXDEV => 18,
+        x if x == d::ENODEV => 19,
+        x if x == d::ENOTDIR => 20,
+        x if x == d::EISDIR => 21,
+        x if x == d::EINVAL => 22,
+        x if x == d::ENFILE => 23,
+        x if x == d::EMFILE => 24,
+        x if x == d::ENOTTY => 25,
+        x if x == d::EFBIG => 27,
+        x if x == d::ENOSPC => 28,
+        x if x == d::ESPIPE => 29,
+        x if x == d::EROFS => 30,
+        x if x == d::EMLINK => 31,
+        x if x == d::EPIPE => 32,
+        x if x == d::EDOM => 33,
+        x if x == d::ERANGE => 34,
+        x if x == d::EAGAIN => 11,
+        x if x == d::EINPROGRESS => 115,
+        x if x == d::EALREADY => 114,
+        x if x == d::ENOTSOCK => 88,
+        x if x == d::EDESTADDRREQ => 89,
+        x if x == d::EMSGSIZE => 90,
+        x if x == d::EPROTOTYPE => 91,
+        x if x == d::ENOPROTOOPT => 92,
+        x if x == d::EPROTONOSUPPORT => 93,
+        x if x == d::EOPNOTSUPP => 95,
+        x if x == d::EAFNOSUPPORT => 97,
+        x if x == d::EADDRINUSE => 98,
+        x if x == d::EADDRNOTAVAIL => 99,
+        x if x == d::ENETDOWN => 100,
+        x if x == d::ENETUNREACH => 101,
+        x if x == d::ENETRESET => 102,
+        x if x == d::ECONNABORTED => 103,
+        x if x == d::ECONNRESET => 104,
+        x if x == d::ENOBUFS => 105,
+        x if x == d::EISCONN => 106,
+        x if x == d::ENOTCONN => 107,
+        x if x == d::ETIMEDOUT => 110,
+        x if x == d::ECONNREFUSED => 111,
+        x if x == d::EHOSTDOWN => 112,
+        x if x == d::EHOSTUNREACH => 113,
+        x if x == d::ELOOP => 40,
+        x if x == d::ENAMETOOLONG => 36,
+        x if x == d::ENOTEMPTY => 39,
+        x if x == d::ENOLCK => 37,
+        x if x == d::ENOSYS => 38,
+        x if x == d::EOVERFLOW => 75,
+        x if x == d::EILSEQ => 84,
+        x if x == d::EBADMSG => 74,
+        x if x == d::EIDRM => 43,
+        x if x == d::ENOMSG => 42,
+        x if x == d::ESTALE => 116,
+        x if x == d::EDQUOT => 122,
+        x if x == d::ECANCELED => 125,
+        x if x == d::EOWNERDEAD => 130,
+        x if x == d::ENOTRECOVERABLE => 131,
+        x if x == d::ENODATA => 61,
+        x if x == d::ETIME => 62,
         _ => e,
-    };
-    out
+    }
 }
 
 // ---------------------------------------------------------------- files
@@ -454,6 +454,22 @@ extern "C" {
     fn pthread_jit_write_protect_np(enabled: libc::c_int);
 }
 
+/// Host virtual-memory page size (Apple runs with 16 KiB pages on arm64).
+#[cfg(target_vendor = "apple")]
+fn host_page_size() -> usize {
+    static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *PAGE.get_or_init(|| {
+        // SAFETY: sysconf(_SC_PAGESIZE) takes no pointers and returns the
+        // page size or -1.
+        let v = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if v > 0 {
+            v as usize
+        } else {
+            4096
+        }
+    })
+}
+
 /// Guest memory: a `PROT_NONE` reservation, committed a page at a time.
 pub struct Reservation {
     base: *mut u8,
@@ -501,9 +517,19 @@ impl Reservation {
     /// Make `[off, off+len)` readable and writable (fresh pages are zero).
     pub fn commit(&self, off: usize, len: usize) -> Result<(), Errno> {
         self.assert_in(off, len);
-        // SAFETY: `assert_in` checked that [off, off+len) is a page-aligned
-        // range inside the live mapping at `self.base`, so `base.add(off)`
-        // is valid for `len` bytes.
+        // Hosts with larger pages (Apple: 16 KiB) only let mprotect change
+        // whole host pages. Guest frames are 4 KiB, so the range is widened
+        // to host pages; the extra frames are just spare arena memory.
+        #[cfg(target_vendor = "apple")]
+        let (off, len) = {
+            let ps = host_page_size();
+            let start = off & !(ps - 1);
+            let end = (off + len + ps - 1) & !(ps - 1);
+            (start, end - start)
+        };
+        // SAFETY: the range is inside the live mapping at `self.base`
+        // (widened to host pages, which mmap also rounded the mapping up to)
+        // and `base.add(off)` is valid for `len` bytes.
         let r = unsafe {
             libc::mprotect(
                 self.base.add(off) as *mut libc::c_void,
@@ -520,22 +546,28 @@ impl Reservation {
     /// Return pages to the OS and make them inaccessible again.
     pub fn decommit(&self, off: usize, len: usize) -> Result<(), Errno> {
         self.assert_in(off, len);
-        // SAFETY: `assert_in` checked [off, off+len) is page-aligned and
-        // inside the live mapping, which makes it a valid range for both
-        // madvise(MADV_DONTNEED) and mprotect.
-        unsafe {
-            // Best effort: dropping the physical pages first, then removing access.
-            libc::madvise(
-                self.base.add(off) as *mut libc::c_void,
-                len,
-                libc::MADV_DONTNEED,
-            );
-            libc::mprotect(
-                self.base.add(off) as *mut libc::c_void,
-                len,
-                libc::PROT_NONE,
-            );
+        #[cfg(target_os = "linux")]
+        {
+            // SAFETY: `assert_in` checked [off, off+len) is page-aligned and
+            // inside the live mapping, which makes it a valid range for both
+            // madvise(MADV_DONTNEED) and mprotect.
+            unsafe {
+                // Best effort: dropping the physical pages first, then removing access.
+                libc::madvise(
+                    self.base.add(off) as *mut libc::c_void,
+                    len,
+                    libc::MADV_DONTNEED,
+                );
+                libc::mprotect(
+                    self.base.add(off) as *mut libc::c_void,
+                    len,
+                    libc::PROT_NONE,
+                );
+            }
         }
+        // Apple: host pages are 16 KiB, so a 4 KiB guest frame cannot be
+        // protected on its own; the pages stay mapped and `Arena::alloc`
+        // zeroes reused frames explicitly.
         Ok(())
     }
 

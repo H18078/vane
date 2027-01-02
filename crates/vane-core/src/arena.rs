@@ -45,6 +45,7 @@ impl Arena {
     pub fn alloc(&mut self) -> Option<u32> {
         if let Some(id) = self.free.pop() {
             if self.commit(id).is_ok() {
+                self.zero(id);
                 self.used += 1;
                 return Some(id);
             }
@@ -73,6 +74,16 @@ impl Arena {
 
     fn commit(&self, id: u32) -> Result<(), Errno> {
         self.res.commit(id as usize * FRAME_SIZE, FRAME_SIZE)
+    }
+
+    /// Zero a committed frame. Hosts that cannot drop 4 KiB pages on free
+    /// (Apple) rely on this to give reused frames fresh zeros.
+    fn zero(&self, id: u32) {
+        // SAFETY: `id` was allocated (inside the reservation) and its host
+        // pages are committed (mapped readable and writable).
+        unsafe {
+            std::ptr::write_bytes(self.res.base().add(id as usize * FRAME_SIZE), 0, FRAME_SIZE);
+        }
     }
 
     /// Host address of a frame.
