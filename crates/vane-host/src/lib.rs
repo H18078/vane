@@ -313,6 +313,8 @@ pub fn monotonic_ns() -> u64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    // SAFETY: CLOCK_MONOTONIC is a valid clock id and `ts` is a valid,
+    // writable `timespec` on this thread's stack.
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
 }
@@ -322,6 +324,8 @@ pub fn realtime_ns() -> u64 {
         tv_sec: 0,
         tv_nsec: 0,
     };
+    // SAFETY: CLOCK_REALTIME is a valid clock id and `ts` is a valid,
+    // writable `timespec` on this thread's stack.
     unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
     (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
 }
@@ -331,6 +335,9 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
     {
         let mut off = 0;
         while off < buf.len() {
+            // SAFETY: the pointer and length describe `buf[off..]`, which
+            // is a live writable slice, and getrandom writes at most that
+            // many bytes into it.
             let r = unsafe {
                 libc::getrandom(
                     buf[off..].as_mut_ptr() as *mut libc::c_void,
@@ -354,6 +361,8 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
     {
         // getentropy fills at most 256 bytes per call.
         for chunk in buf.chunks_mut(256) {
+            // SAFETY: `chunk` is a live writable slice of at most 256 bytes,
+            // which is getentropy's documented input limit.
             let r =
                 unsafe { libc::getentropy(chunk.as_mut_ptr() as *mut libc::c_void, chunk.len()) };
             if r != 0 {
@@ -377,6 +386,8 @@ pub struct Reservation {
     size: usize,
 }
 
+// SAFETY: a `Reservation` only owns a host mapping (a raw pointer and a
+// length); it has no thread affinity and its operations are plain syscalls.
 unsafe impl Send for Reservation {}
 unsafe impl Sync for Reservation {}
 
@@ -384,6 +395,8 @@ impl Reservation {
     /// Reserve `size` bytes of host address space, inaccessible for now.
     pub fn new(size: usize) -> Result<Reservation, Errno> {
         let size = (size + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
+        // SAFETY: mmap of `size` bytes (page-multiple), no fixed address, an
+        // anonymous private inaccessible mapping; MAP_FAILED is checked.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -414,6 +427,9 @@ impl Reservation {
     /// Make `[off, off+len)` readable and writable (fresh pages are zero).
     pub fn commit(&self, off: usize, len: usize) -> Result<(), Errno> {
         self.assert_in(off, len);
+        // SAFETY: `assert_in` checked that [off, off+len) is a page-aligned
+        // range inside the live mapping at `self.base`, so `base.add(off)`
+        // is valid for `len` bytes.
         let r = unsafe {
             libc::mprotect(
                 self.base.add(off) as *mut libc::c_void,
@@ -430,6 +446,9 @@ impl Reservation {
     /// Return pages to the OS and make them inaccessible again.
     pub fn decommit(&self, off: usize, len: usize) -> Result<(), Errno> {
         self.assert_in(off, len);
+        // SAFETY: `assert_in` checked [off, off+len) is page-aligned and
+        // inside the live mapping, which makes it a valid range for both
+        // madvise(MADV_DONTNEED) and mprotect.
         unsafe {
             // Best effort: dropping the physical pages first, then removing access.
             libc::madvise(
@@ -462,6 +481,8 @@ impl Reservation {
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        // SAFETY: `self.base`/`self.size` are the mapping created by `new`
+        // and not unmapped anywhere else.
         unsafe {
             libc::munmap(self.base as *mut libc::c_void, self.size);
         }
@@ -469,16 +490,47 @@ impl Drop for Reservation {
 }
 
 /// Executable memory for the JIT: an executable alias and a writable alias of
-/// the same pages.
+/// the same `size` bytes. Obtained from `map_jit`, or from `from_raw` when the
+/// host app supplies the memory (the iOS convention).
 #[derive(Clone, Copy, Debug)]
 pub struct JitRegion {
-    pub exec: *mut u8,
-    pub write: *mut u8,
-    pub size: usize,
+    exec: *mut u8,
+    write: *mut u8,
+    size: usize,
 }
 
+// SAFETY: a `JitRegion` is just two host pointers and a length; it owns
+// nothing. Whether sharing it across threads is safe depends only on how the
+// memory is used, which the engine serializes per thread context.
 unsafe impl Send for JitRegion {}
 unsafe impl Sync for JitRegion {}
+
+impl JitRegion {
+    /// Build a region from caller-supplied memory.
+    ///
+    /// # Safety
+    /// `exec` and `write` must both be valid for `size` bytes for as long as
+    /// the region (and every engine built on it) lives; `write` must be
+    /// writable, `exec` executable, and both must alias the same bytes.
+    pub unsafe fn from_raw(exec: *mut u8, write: *mut u8, size: usize) -> JitRegion {
+        JitRegion { exec, write, size }
+    }
+
+    /// Base of the executable alias.
+    pub fn exec(&self) -> *const u8 {
+        self.exec
+    }
+
+    /// Base of the writable alias.
+    pub fn write(&self) -> *mut u8 {
+        self.write
+    }
+
+    /// Size in bytes.
+    pub fn size(&self) -> usize {
+        self.size
+    }
+}
 
 /// Allocate executable memory the host allows. On iOS the app must pass the
 /// region in (see `vane_config_set_jit_region`); this function fails there.
@@ -488,10 +540,14 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
     {
         // A memfd mapped twice: once writable, once executable. W^X, no RWX.
         let name = b"vane-jit\0";
+        // SAFETY: `name` is a NUL-terminated byte string literal.
         let fd =
             unsafe { libc::memfd_create(name.as_ptr() as *const libc::c_char, libc::MFD_CLOEXEC) };
         if fd >= 0 {
+            // SAFETY: `fd` is a fresh memfd; ftruncate only sets its size.
             if unsafe { libc::ftruncate(fd, size as libc::off_t) } == 0 {
+                // SAFETY: `fd` is an open memfd of `size` bytes; the mapping
+                // is a shared, page-aligned slice of it.
                 let w = unsafe {
                     libc::mmap(
                         std::ptr::null_mut(),
@@ -502,6 +558,7 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
                         0,
                     )
                 };
+                // SAFETY: same memfd and offset as the writable mapping.
                 let x = unsafe {
                     libc::mmap(
                         std::ptr::null_mut(),
@@ -512,6 +569,7 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
                         0,
                     )
                 };
+                // SAFETY: `fd` is owned by this function and not closed yet.
                 unsafe { libc::close(fd) };
                 if w != libc::MAP_FAILED && x != libc::MAP_FAILED {
                     return Ok(JitRegion {
@@ -520,17 +578,22 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
                         size,
                     });
                 }
+                // SAFETY: each mapping is live and `size` bytes long.
                 if w != libc::MAP_FAILED {
                     unsafe { libc::munmap(w, size) };
                 }
+                // SAFETY: same as above.
                 if x != libc::MAP_FAILED {
                     unsafe { libc::munmap(x, size) };
                 }
             } else {
+                // SAFETY: `fd` is owned here and not closed yet.
                 unsafe { libc::close(fd) };
             }
         }
         // Fallback: one RWX mapping, where the host allows it.
+        // SAFETY: anonymous private RWX mapping of `size` bytes at a
+        // host-chosen address; MAP_FAILED is checked.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -554,6 +617,8 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
     {
         // Non-hardened processes may map RWX; hardened ones need the app to
         // pass a region prepared by a debugger (crate's convention on iOS).
+        // SAFETY: anonymous private RWX mapping of `size` bytes at a
+        // host-chosen address; MAP_FAILED is checked.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -583,6 +648,9 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
 /// Make freshly written code visible to instruction fetch.
 pub fn flush_icache(_addr: *const u8, _len: usize) {
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    // SAFETY: the asm statements only perform cache maintenance on the
+    // caller-supplied code range; they declare no memory operands and do not
+    // touch the stack or flags. The caller passes its own JIT region.
     unsafe {
         // dc cvau on every cache line, then ic ivau on every line.
         let mut p = (_addr as usize) & !63;
@@ -600,6 +668,8 @@ pub fn flush_icache(_addr: *const u8, _len: usize) {
         core::arch::asm!("dsb ish", "isb", options(nostack));
     }
     #[cfg(target_vendor = "apple")]
+    // SAFETY: sys_icache_invalidate accepts any code range; the caller passes
+    // its own JIT region.
     unsafe {
         extern "C" {
             fn sys_icache_invalidate(start: *const libc::c_void, len: usize);
@@ -614,6 +684,7 @@ pub fn host_ctr_el0() -> u64 {
     #[cfg(target_arch = "aarch64")]
     {
         let v: u64;
+        // SAFETY: CTR_EL0 is readable at EL0 and the asm only writes `v`.
         unsafe { core::arch::asm!("mrs {}, ctr_el0", out(reg) v) };
         v
     }

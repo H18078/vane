@@ -108,6 +108,12 @@ impl CpuState {
     }
 }
 
+impl Default for CpuState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// One per host thread that runs guest code: the two TLB tables, the vector
 /// save area, and the `CpuState` that SP points into.
 pub struct ThreadContext {
@@ -115,15 +121,22 @@ pub struct ThreadContext {
     layout: Layout,
 }
 
+// SAFETY: a `ThreadContext` is a single heap allocation that owns its memory
+// and has no thread affinity; moving it to another thread is sound. It is not
+// `Sync`: the state must only be accessed by one thread at a time.
 unsafe impl Send for ThreadContext {}
 
 impl ThreadContext {
     pub fn new() -> ThreadContext {
         let size = STATE_OFF + std::mem::size_of::<CpuState>();
         let layout = Layout::from_size_align(size, 1 << 16).expect("valid layout");
+        // SAFETY: `size` is non-zero (it includes STATE_OFF) and the layout
+        // is valid; a null return is handled by the `expect` below.
         let p = unsafe { alloc_zeroed(layout) };
         let raw = NonNull::new(p).expect("out of memory for a thread context");
         let mut ctx = ThreadContext { raw, layout };
+        // SAFETY: `raw` is a fresh allocation of `size` bytes, and `state()`
+        // lies inside it, 16-byte aligned.
         unsafe {
             // The state starts as a valid CpuState (poison entry included).
             std::ptr::write(ctx.state(), CpuState::new());
@@ -134,24 +147,48 @@ impl ThreadContext {
 
     /// The guest state; its address is the SP translated code runs on.
     pub fn state(&self) -> *mut CpuState {
+        // SAFETY: the allocation is `STATE_OFF + size_of::<CpuState>()` bytes
+        // and its base is 64 KiB aligned, so STATE_OFF is in bounds and
+        // 16-byte aligned for `CpuState`.
         unsafe { self.raw.as_ptr().add(STATE_OFF) as *mut CpuState }
     }
 
+    /// Borrow the guest state.
+    ///
+    /// # Safety
+    /// No `&mut CpuState`, and no translated code running on this thread's
+    /// context, may exist for the duration of the returned borrow.
     pub unsafe fn state_ref(&self) -> &CpuState {
-        &*self.state()
+        // SAFETY: the pointer is valid and aligned (`state`), and the caller
+        // guarantees no conflicting access for the borrow's lifetime.
+        unsafe { &*self.state() }
     }
 
+    /// Borrow the guest state mutably.
+    ///
+    /// # Safety
+    /// No other reference to the state may exist for the duration of the
+    /// returned borrow, and translated code must not run on this context
+    /// while it is held.
     pub unsafe fn state_mut(&mut self) -> &mut CpuState {
-        &mut *self.state()
+        // SAFETY: `&mut self` guarantees exclusive access to the context and
+        // the caller guarantees no translated code runs; the pointer is valid
+        // and aligned (`state`).
+        unsafe { &mut *self.state() }
     }
 
     /// The vector save area (512 bytes, 16-byte aligned).
     pub fn vec_save(&self) -> *mut u8 {
+        // SAFETY: the save area sits below the store TLB, inside the
+        // allocation (its offset is STATE_OFF - 2*TLB_TABLE - 512 > 0).
         unsafe { self.raw.as_ptr().add(STATE_OFF - 2 * TLB_TABLE - 512) }
     }
 
     /// Make every TLB slot miss.
     pub fn tlb_flush(&mut self) {
+        // SAFETY: both TLB tables live inside the allocation below
+        // STATE_OFF; every access is a 16-byte-strided pair of u64 writes
+        // within those tables, and the poison slot is a field of CpuState.
         unsafe {
             let base = self.raw.as_ptr();
             let table = base.add(STATE_OFF - 2 * TLB_TABLE);
@@ -167,8 +204,15 @@ impl ThreadContext {
     }
 }
 
+impl Default for ThreadContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Drop for ThreadContext {
     fn drop(&mut self) {
+        // SAFETY: `raw` came from `alloc_zeroed` with exactly `self.layout`.
         unsafe { dealloc(self.raw.as_ptr(), self.layout) }
     }
 }
@@ -183,6 +227,9 @@ mod tests {
         let sp = c.state() as usize;
         assert_eq!(sp % 16, 0);
         // Fill a TLB slot via the state layout math the JIT will emit.
+        // SAFETY: `c` is a live context owned by this test; the slot
+        // addresses are computed with the same offsets the JIT uses
+        // (16-byte entries below the state) and stay inside the allocation.
         unsafe {
             let st = c.state();
             assert_eq!((*st).poison[0], POISON_TAG);

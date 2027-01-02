@@ -131,7 +131,7 @@ fn emit_load_vecs(c: &mut Code, at: usize) -> usize {
 /// Writes the trampoline, epilogue, helper trampoline and slow stub into the
 /// region. `slow_helper` is the address of the Rust slow-path function.
 pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static str> {
-    if region.size < OFF_BLOCKS + 4096 {
+    if region.size() < OFF_BLOCKS + 4096 {
         return Err("JIT region too small");
     }
     let mut c = Code::new();
@@ -285,13 +285,17 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
     }
 
     // copy into the region through the writable alias
+    // SAFETY: the size check above guarantees `write()` is valid for at
+    // least OFF_BLOCKS bytes, the region base is page aligned, and
+    // `c.words` is exactly OFF_BLOCKS/4 words long, so every store is in
+    // bounds.
     unsafe {
-        let dst = region.write as *mut u32;
+        let dst = region.write() as *mut u32;
         for (i, w) in c.words.iter().enumerate() {
             dst.add(i).write_unaligned(*w);
         }
     }
-    vane_host::flush_icache(region.exec, OFF_BLOCKS);
+    vane_host::flush_icache(region.exec(), OFF_BLOCKS);
     Ok(())
 }
 
@@ -303,15 +307,14 @@ mod tests {
 
     fn region() -> (JitRegion, Layout) {
         let l = Layout::from_size_align(1 << 20, 4096).unwrap();
+        // SAFETY: `l` has non-zero size; allocation failure is not expected
+        // in a unit test and is asserted away below.
         let p = unsafe { alloc_zeroed(l) };
-        (
-            JitRegion {
-                exec: p,
-                write: p,
-                size: 1 << 20,
-            },
-            l,
-        )
+        assert!(!p.is_null());
+        // SAFETY: this test-only region uses the same allocation as both
+        // aliases (RWX) for its whole 1 MiB lifetime; the test deallocates
+        // it after dropping everything that refers to it.
+        (unsafe { JitRegion::from_raw(p, p, 1 << 20) }, l)
     }
 
     #[test]
@@ -320,7 +323,7 @@ mod tests {
         extern "C" fn dummy(_st: *mut CpuState, _desc: *const crate::slow::SiteDesc) -> u64 {
             0
         }
-        emit_header(r, dummy as usize).unwrap();
+        emit_header(r, dummy as *const () as usize).unwrap();
         // A tiny hand-written block at OFF_BLOCKS: exit BRANCH to pc 0x1234.
         let mut v = vec![];
         emit_mov64(&mut v, 15, 0x1234);
@@ -329,28 +332,35 @@ mod tests {
         v.push(str_x(16, 31, off::REASON as u32));
         let b_at = OFF_BLOCKS + v.len() * 4;
         v.push(b(OFF_EPILOGUE as i64 - b_at as i64));
+        // SAFETY: the hand-written block goes at OFF_BLOCKS, well inside the
+        // 1 MiB region, through its writable alias; `v` is far shorter than
+        // the space left.
         unsafe {
-            let base = (r.write as *mut u32).add(OFF_BLOCKS / 4);
+            let base = (r.write() as *mut u32).add(OFF_BLOCKS / 4);
             for (i, w) in v.iter().enumerate() {
                 base.add(i).write_unaligned(*w);
             }
         }
-        vane_host::flush_icache(r.exec, OFF_BLOCKS + 64);
+        vane_host::flush_icache(r.exec(), OFF_BLOCKS + 64);
         let mut ctx = crate::state::ThreadContext::new();
         {
+            // SAFETY: single-threaded test; nothing else borrows `ctx`.
             let st = unsafe { ctx.state_mut() };
             st.x[3] = 0xAAAA;
             st.sp = 0xDEAD_BEEF;
             st.nzcv = 0x6000_0000;
+            // SAFETY: the region starts with the trampoline whose ABI is
+            // `extern "C" fn(*mut CpuState, u64) -> u64`.
             let enter: extern "C" fn(*mut CpuState, u64) -> u64 =
-                unsafe { std::mem::transmute(r.exec.add(OFF_TRAMPOLINE)) };
-            let reason = enter(st as *mut CpuState, r.exec as u64 + OFF_BLOCKS as u64);
+                unsafe { std::mem::transmute(r.exec().add(OFF_TRAMPOLINE)) };
+            let reason = enter(st as *mut CpuState, r.exec() as u64 + OFF_BLOCKS as u64);
             assert_eq!(reason, 1);
             assert_eq!(st.pc, 0x1234);
             assert_eq!(st.x[3], 0xAAAA, "guest x3 survives the round trip");
             assert_eq!(st.nzcv, 0x6000_0000);
             assert_eq!(st.sp, 0xDEAD_BEEF);
         }
-        unsafe { dealloc(r.exec, l) };
+        // SAFETY: `r.exec()` is the pointer returned by `alloc_zeroed(l)`.
+        unsafe { dealloc(r.exec() as *mut u8, l) };
     }
 }

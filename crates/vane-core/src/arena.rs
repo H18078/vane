@@ -78,6 +78,8 @@ impl Arena {
     /// Host address of a frame.
     pub fn addr(&self, id: u32) -> u64 {
         debug_assert!(id < self.total);
+        // SAFETY: `id < self.total`, so the frame lies inside the arena's
+        // committed reservation; the offset cannot overflow.
         unsafe { self.res.base().add(id as usize * FRAME_SIZE) as u64 }
     }
 
@@ -88,6 +90,9 @@ impl Arena {
     /// Copy `src` into the frame at byte offset `off` (within the frame).
     pub fn write_in_frame(&self, id: u32, off: usize, src: &[u8]) {
         debug_assert!(off + src.len() <= FRAME_SIZE);
+        // SAFETY: `ptr(id)` is valid for FRAME_SIZE bytes and the caller's
+        // debug assertion documents off+len <= FRAME_SIZE; src is a live
+        // slice that cannot overlap the arena.
         unsafe {
             std::ptr::copy_nonoverlapping(src.as_ptr(), self.ptr(id).add(off), src.len());
         }
@@ -96,6 +101,8 @@ impl Arena {
     /// Copy out of the frame at byte offset `off`.
     pub fn read_from_frame(&self, id: u32, off: usize, dst: &mut [u8]) {
         debug_assert!(off + dst.len() <= FRAME_SIZE);
+        // SAFETY: `ptr(id)` is valid for FRAME_SIZE bytes and off+len is
+        // within the frame; dst is a live, disjoint slice.
         unsafe {
             std::ptr::copy_nonoverlapping(self.ptr(id).add(off), dst.as_mut_ptr(), dst.len());
         }
@@ -104,6 +111,8 @@ impl Arena {
     /// Zero a range inside a frame.
     pub fn zero_in_frame(&self, id: u32, off: usize, len: usize) {
         debug_assert!(off + len <= FRAME_SIZE);
+        // SAFETY: `ptr(id)` is valid for FRAME_SIZE bytes and off+len is
+        // within the frame.
         unsafe {
             std::ptr::write_bytes(self.ptr(id).add(off), 0, len);
         }

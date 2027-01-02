@@ -103,6 +103,11 @@ fn is_exclusive_word(w: u32) -> bool {
 }
 
 fn slow_mem(st: &mut CpuState, d: &SiteDesc, info: &MemInfo) -> u64 {
+    // SAFETY: `Engine::run` stores the `&mut AddressSpace` it owns in
+    // `host_ctx` right before entering translated code, and uses no other
+    // reference to it until the entry returns; this call runs inside that
+    // window, so it is the only live reference for the duration of the
+    // helper.
     let space = unsafe { &mut *(st.host_ctx as *mut AddressSpace) };
     let w = d.insn;
     let (addr, wb) = eff_addr(st, info, d.guest_pc);
@@ -269,10 +274,16 @@ fn extend(bytes: &[u8], signed: bool) -> u64 {
 
 fn vec_slot(st: &mut CpuState, r: u8) -> *mut u8 {
     let sp = st as *mut CpuState as *mut u8;
+    // SAFETY: the state sits inside its 64 KiB-aligned ThreadContext
+    // allocation with the 512-byte vector save area directly below the
+    // store TLB; `r < 32` keeps the slot inside that area.
     unsafe { sp.sub(2 * TLB_TABLE + 512).add(r as usize * 16) }
 }
 
 fn vec_write(st: &mut CpuState, r: u8, bytes: &[u8]) {
+    debug_assert!(bytes.len() <= 16);
+    // SAFETY: `vec_slot` points at a 16-byte slot inside the allocation and
+    // `bytes` is at most 16 bytes long.
     unsafe {
         let p = vec_slot(st, r);
         ptr::write_bytes(p, 0, 16);
@@ -281,6 +292,9 @@ fn vec_write(st: &mut CpuState, r: u8, bytes: &[u8]) {
 }
 
 fn vec_read(st: &mut CpuState, r: u8, out: &mut [u8]) {
+    debug_assert!(out.len() <= 16);
+    // SAFETY: `vec_slot` points at a 16-byte slot inside the allocation and
+    // `out` is at most 16 bytes long.
     unsafe {
         let p = vec_slot(st, r);
         ptr::copy_nonoverlapping(p, out.as_mut_ptr(), out.len());
@@ -292,6 +306,10 @@ fn fill_tlb(st: &mut CpuState, space: &AddressSpace, vpn: u64, frame: u32, perms
     let sp = st as *mut CpuState as *mut u8;
     let tag = vpn << 12;
     let delta = space.arena.addr(frame).wrapping_sub(tag);
+    // SAFETY: load slots sit at sp - 16*j and store slots at
+    // sp - 16*(j + TLB_ENTRIES). With j < TLB_ENTRIES both are inside the
+    // thread context's two TLB tables below the state; the tag/delta pair
+    // is written as two u64s at a 16-byte-aligned address.
     unsafe {
         if perms & PERM_R != 0 && j != 0 {
             let e = sp.sub(16 * j) as *mut u64;

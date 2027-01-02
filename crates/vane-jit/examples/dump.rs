@@ -1,16 +1,16 @@
-use vane_host::JitRegion;
+// Dump the trampoline header to a file for inspection with objdump.
+
+use vane_host::map_jit;
 use vane_jit::tramp::emit_header;
+
 fn main() {
-    let mut buf = vec![0u8; 1 << 20];
-    let p = buf.as_mut_ptr();
-    let r = JitRegion {
-        exec: p,
-        write: p,
-        size: 1 << 20,
-    };
     extern "C" fn dummy() -> u64 {
         0
     }
-    emit_header(r, dummy as usize).unwrap();
-    std::fs::write("/tmp/tramp.bin", &buf[..0x600]).unwrap();
+    let r = map_jit(1 << 20).expect("map_jit");
+    emit_header(r, dummy as *const () as usize).expect("emit_header");
+    // SAFETY: the write alias is valid for `r.size()` bytes; 0x600 is the
+    // header area below OFF_BLOCKS.
+    let bytes = unsafe { std::slice::from_raw_parts(r.write(), 0x600) };
+    std::fs::write("/tmp/tramp.bin", bytes).expect("write /tmp/tramp.bin");
 }

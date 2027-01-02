@@ -123,7 +123,9 @@ impl AddressSpace {
             Some((&k, v)) if v.start < addr && addr < v.end => k,
             _ => return,
         };
-        let mut v = self.vmas.remove(&key).unwrap();
+        let Some(mut v) = self.vmas.remove(&key) else {
+            return; // unreachable: `key` was just found by the range query
+        };
         let right = Vma {
             start: addr,
             end: v.end,

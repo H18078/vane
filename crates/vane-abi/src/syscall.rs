@@ -240,12 +240,17 @@ fn dispatch(
             let ptr = args[0];
             let flags = args[1] as i32;
             let mut fds = [0i32; 2];
+            // SAFETY: `fds` is a valid array of two `c_int`s for pipe() to
+            // fill in.
             let r = unsafe { libc::pipe(fds.as_mut_ptr()) };
             if r != 0 {
                 return Err(vane_host::io_errno(&std::io::Error::last_os_error()));
             }
             let _ = flags;
+            // SAFETY: pipe() just returned both descriptors and nothing else
+            // owns them, so wrapping each in a `File` is the unique owner.
             let f0 = unsafe { File::from_raw_fd(fds[0]) };
+            // SAFETY: same as above for the second descriptor.
             let f1 = unsafe { File::from_raw_fd(fds[1]) };
             let fd0 = env.alloc_fd(
                 FdEntry {
@@ -275,7 +280,7 @@ fn dispatch(
         DUP3 => {
             let old = args[0] as i32;
             let new = args[1] as i32;
-            if old == new || new < 0 || new >= 1024 {
+            if old == new || !(0..1024).contains(&new) {
                 return Err(EINVAL);
             }
             if old < 0 || env.fd_get(old).is_err() {
@@ -438,7 +443,7 @@ fn dispatch(
             read_guest(space, args[2], &mut req)?;
             let sec = i64::from_le_bytes(req[0..8].try_into().unwrap());
             let nsec = i64::from_le_bytes(req[8..16].try_into().unwrap());
-            if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+            if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
                 return Err(EINVAL);
             }
             let dur = sec as u64 * 1_000_000_000 + nsec as u64;
@@ -462,7 +467,7 @@ fn dispatch(
             read_guest(space, args[0], &mut req)?;
             let sec = i64::from_le_bytes(req[0..8].try_into().unwrap());
             let nsec = i64::from_le_bytes(req[8..16].try_into().unwrap());
-            if sec < 0 || nsec < 0 || nsec >= 1_000_000_000 {
+            if sec < 0 || !(0..1_000_000_000).contains(&nsec) {
                 return Err(EINVAL);
             }
             sleep_ns(sec as u64 * 1_000_000_000 + nsec as u64);
@@ -553,17 +558,13 @@ fn dispatch(
         GETPGID => Ok(env.pgid as i64),
         SETPGID | SETSID => Ok(0),
         SETPRIORITY => Ok(0),
-        GETPRIORITY => Ok(20 - 0),
+        GETPRIORITY => Ok(20),
         RESTART_SYSCALL | FUTEX | RSEQ | CLONE | EXECVE | WAIT4 | STATX | CLOSE_RANGE => {
             Err(ENOSYS)
         }
         _ => {
             if env.verbose {
-                eprintln!(
-                    "vane: unhandled syscall {} (args {:x?})",
-                    n,
-                    &args[..6.min(6)]
-                );
+                eprintln!("vane: unhandled syscall {} (args {:x?})", n, &args[..]);
             }
             Err(ENOSYS)
         }
@@ -595,6 +596,8 @@ fn sleep_ns(ns: u64) {
             tv_sec: 0,
             tv_nsec: 0,
         };
+        // SAFETY: `req` and `left` are initialized `timespec` values on this
+        // thread's stack.
         let r = unsafe { libc::nanosleep(&req, &mut left) };
         if r == 0 {
             break;

@@ -82,7 +82,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(region: JitRegion) -> Result<Engine, String> {
-        emit_header(region, vane_slow_helper as usize).map_err(|s| s.to_string())?;
+        emit_header(region, vane_slow_helper as *const () as usize).map_err(|s| s.to_string())?;
         Ok(Engine {
             region,
             bump: OFF_BLOCKS,
@@ -93,11 +93,18 @@ impl Engine {
         })
     }
 
+    /// The guest CPU state. Not available while `run` is executing.
     pub fn state(&mut self) -> &mut CpuState {
+        // SAFETY: `&mut self` gives exclusive access to the engine, so no
+        // other reference to the context's state can exist and no translated
+        // code is running.
         unsafe { self.ctx.state_mut() }
     }
 
+    /// The guest CPU state, shared.
     pub fn state_ref(&self) -> &CpuState {
+        // SAFETY: `&self` means no `&mut CpuState` is outstanding (the only
+        // way to run translated code needs `&mut self`).
         unsafe { self.ctx.state_ref() }
     }
 
@@ -136,20 +143,30 @@ impl Engine {
         self.ctx.tlb_flush();
     }
 
+    /// Enter translated code through the region's trampoline.
+    ///
+    /// # Safety
+    /// `entry` must be the exec address of a translated block in this
+    /// engine's region (or the region's trampoline offset).
     unsafe fn enter(&self, entry: u64) -> u64 {
-        let f: extern "C" fn(*mut CpuState, u64) -> u64 = std::mem::transmute(self.region.exec);
+        // SAFETY: the region starts with the trampoline emitted by
+        // `tramp::emit_header`, which has the signature
+        // `extern "C" fn(*mut CpuState, u64) -> u64`.
+        let f: extern "C" fn(*mut CpuState, u64) -> u64 =
+            unsafe { std::mem::transmute(self.region.exec()) };
         f(self.ctx.state(), entry)
     }
 
     pub fn run(&mut self, space: &mut AddressSpace, hooks: &mut dyn Hooks) -> RunResult {
-        unsafe {
-            (*self.ctx.state()).host_ctx = space as *mut AddressSpace as u64;
-        }
+        // SAFETY: no translated code is running yet and the engine owns the
+        // context exclusively.
         let mut pc = unsafe { (*self.ctx.state()).pc };
         loop {
             let entry = match self.block_for(space, pc) {
                 Ok(e) => e,
                 Err(TransErr::Fault(f)) => {
+                    // SAFETY: no translated code is running; `&mut self`
+                    // gives exclusive access to the context.
                     let st = unsafe { self.ctx.state_mut() };
                     st.pc = pc;
                     st.exit_extra = f.addr;
@@ -169,9 +186,22 @@ impl Engine {
                 }
                 Err(TransErr::RegionFull) => return RunResult::Error("JIT region is full".into()),
             };
+            // `host_ctx` is the guest's `AddressSpace`. It is re-derived from
+            // `space` right before every entry, because using `&mut space`
+            // afterwards (hooks, translation) invalidates pointers cast from
+            // earlier borrows. While translated code runs, nothing else
+            // touches `space`, so the slow-path helper may reborrow it.
+            // SAFETY: no translated code is running; `&mut self` is exclusive.
+            unsafe {
+                (*self.ctx.state()).host_ctx = space as *mut AddressSpace as u64;
+            }
+            // SAFETY: `entry` came from `block_for`, i.e. points into this
+            // engine's own region.
             let reason = unsafe { self.enter(entry) };
             let next_pc;
             {
+                // SAFETY: translated code has returned; `&mut self` is
+                // exclusive, and hooks get `st` only for the call.
                 let st = unsafe { self.ctx.state_mut() };
                 match reason {
                     EXIT_BRANCH => next_pc = st.pc,
@@ -246,11 +276,15 @@ impl Engine {
         let mut attempt = 0;
         loop {
             let off = self.bump;
-            match translate(space, pc, off, self.region.size) {
+            match translate(space, pc, off, self.region.size()) {
                 Ok(out) => {
-                    let entry = unsafe { self.region.exec.add(off) } as u64;
+                    // SAFETY: `off` is below the region size and `exec` is
+                    // the executable base of the same mapping.
+                    let entry = unsafe { self.region.exec().add(off) } as u64;
+                    // SAFETY: `translate` guarantees `off + total <= size`,
+                    // and the write alias maps the same bytes as `exec`.
                     unsafe {
-                        let base = self.region.write.add(off);
+                        let base = self.region.write().add(off);
                         let mut p = base as *mut u32;
                         for w in out.fast.iter().chain(out.cold.iter()) {
                             p.write_unaligned(*w);
@@ -268,7 +302,8 @@ impl Engine {
                             (desc_base.add(i * 32) as *mut SiteDesc).write_unaligned(d);
                         }
                     }
-                    flush_icache(unsafe { self.region.exec.add(off) }, out.total);
+                    // SAFETY: `off` is inside the region, see above.
+                    flush_icache(unsafe { self.region.exec().add(off) }, out.total);
                     self.bump = off + out.total;
                     self.blocks.insert(pc, entry);
                     self.pages.entry(pc >> 12).or_default().push(pc);

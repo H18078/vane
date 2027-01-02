@@ -167,14 +167,7 @@ impl ProcEnv {
     }
 
     pub fn fd_close(&mut self, fd: i32) -> Result<(), i32> {
-        if fd < 3
-            && fd >= 0
-            && self
-                .fds
-                .get(fd as usize)
-                .map(|e| e.is_some())
-                .unwrap_or(false)
-        {
+        if (0..3).contains(&fd) && self.fds.get(fd as usize).is_some_and(|e| e.is_some()) {
             // Closing stdio: drop the mapping but keep the slot.
             self.fds[fd as usize] = None;
             return Ok(());
@@ -350,19 +343,22 @@ impl ProcEnv {
 }
 
 fn stdio_meta(n: i32) -> vane_host::Meta {
-    let mut m = vane_host::Meta::default();
     // A character device, so isatty-mindful programs can tell it is not a tty
     // only through ioctl (which answers ENOTTY).
-    m.mode = 0o020000 | 0o600;
-    m.nlink = 1;
-    m.blksize = 4096;
-    m.dev = n as u64;
-    m.ino = n as u64;
-    m
+    vane_host::Meta {
+        mode: 0o020000 | 0o600,
+        nlink: 1,
+        blksize: 4096,
+        dev: n as u64,
+        ino: n as u64,
+        ..Default::default()
+    }
 }
 
 pub fn host_read(n: i32, buf: &mut [u8]) -> Result<usize, i32> {
     loop {
+        // SAFETY: `n` is a host stdio descriptor owned by this process and
+        // `buf` is a live writable slice of `buf.len()` bytes.
         let r = unsafe { libc::read(n, buf.as_mut_ptr() as *mut libc::c_void, buf.len()) };
         if r < 0 {
             let e = vane_host::io_errno(&std::io::Error::last_os_error());
@@ -377,6 +373,8 @@ pub fn host_read(n: i32, buf: &mut [u8]) -> Result<usize, i32> {
 
 pub fn host_write(n: i32, buf: &[u8]) -> Result<usize, i32> {
     loop {
+        // SAFETY: `n` is a host stdio descriptor owned by this process and
+        // `buf` is a live readable slice of `buf.len()` bytes.
         let r = unsafe { libc::write(n, buf.as_ptr() as *const libc::c_void, buf.len()) };
         if r < 0 {
             let e = vane_host::io_errno(&std::io::Error::last_os_error());
@@ -468,7 +466,7 @@ impl Process {
     pub fn run(&mut self) -> RunResult {
         let Process { space, engine, env } = self;
         let mut hooks = Runner { env };
-        engine.run(&mut **space, &mut hooks)
+        engine.run(space, &mut hooks)
     }
 }
 

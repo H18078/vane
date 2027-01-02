@@ -54,8 +54,14 @@ struct Tr<'a> {
     // Per-instruction scratch state.
     named: u32,
     used: u32,
-    borrows: Vec<u8>,
+    /// Registers of X19..X29 currently lent out, restored in reverse order.
+    borrows: [u8; MAX_BORROWS],
+    nborrows: usize,
 }
+
+/// At most five scratch registers are live at once (a base, an x18 stand-in
+/// and three for the TLB check), and X19..X29 gives eleven to borrow.
+const MAX_BORROWS: usize = 8;
 
 impl<'a> Tr<'a> {
     fn new(space: &'a mut AddressSpace, guest_pc: u64) -> Tr<'a> {
@@ -67,7 +73,8 @@ impl<'a> Tr<'a> {
             sites: Vec::new(),
             named: 0,
             used: 0,
-            borrows: Vec::new(),
+            borrows: [0; MAX_BORROWS],
+            nborrows: 0,
         }
     }
 
@@ -90,7 +97,7 @@ impl<'a> Tr<'a> {
     // ------------------------------------------------------------ scratch
 
     fn begin_insn(&mut self, named: u32) {
-        debug_assert!(self.borrows.is_empty());
+        debug_assert!(self.nborrows == 0);
         self.named = named;
         self.used = 0;
     }
@@ -107,9 +114,10 @@ impl<'a> Tr<'a> {
         }
         for r in 19..=29u8 {
             if (self.named >> r) & 1 == 0 && (self.used >> r) & 1 == 0 {
-                let slot = self.borrows.len();
-                assert!(slot < 8, "scratch borrow overflow");
-                self.borrows.push(r);
+                let slot = self.nborrows;
+                debug_assert!(slot < MAX_BORROWS);
+                self.borrows[slot] = r;
+                self.nborrows = slot + 1;
                 self.used |= 1 << r;
                 let off = (off::BORROW + slot * 8) as u32;
                 self.emit(str_x(r as u32, 31, off));
@@ -120,12 +128,12 @@ impl<'a> Tr<'a> {
     }
 
     fn end_insn(&mut self) {
-        for slot in (0..self.borrows.len()).rev() {
+        for slot in (0..self.nborrows).rev() {
             let r = self.borrows[slot] as u32;
             let off = (off::BORROW + slot * 8) as u32;
             self.emit(ldr_x(r, 31, off));
         }
-        self.borrows.clear();
+        self.nborrows = 0;
         self.used = 0;
         self.named = 0;
     }

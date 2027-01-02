@@ -25,4 +25,3 @@ vane-host = { path = "crates/vane-host" }
 vane-core = { path = "crates/vane-core" }
 vane-jit = { path = "crates/vane-jit" }
 vane-abi = { path = "crates/vane-abi" }
-vane-ffi = { path = "crates/vane-ffi" }
