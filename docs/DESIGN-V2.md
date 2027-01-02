@@ -571,3 +571,65 @@ agent 工具（大量 fork/spawn `bash/rg/git`、pty TUI、网络、文件监听
   increased-memory-limit 时）；Node+Claude Code+MCP+子进程并行很容易
   撞 jetsam，需评估签名 entitlements 或引导并发上限；`/proc/meminfo`
   报真实可用量。
+
+---
+
+## 10. 约束更新：没有 extended-virtual-addressing 权限时的 iOS 方案
+
+（2027-01-02 定：产品签名拿不到
+`com.apple.developer.kernel.extended-virtual-addressing`。）
+
+### 10.1 影响
+
+- iOS 默认 App 虚拟地址空间只有几 GiB 可用（xnu 文献：总 ~10.5–15.4 GiB、
+  进程可用 ~2.5–7.4 GiB，视设备内存；iOS 14+ 的 "jumbo" 64 GB 档需要
+  该 entitlement）。没有它：
+  - **Direct 窗口基本不存在**：装不下 4 GiB 对齐的 V8 笼 + 栈/mmap，
+    也装不下多个 Direct 进程；App 自身（dyld、JIT 代码区、堆栈、vane
+    的 backing）已占掉大部分。
+  - 因此 **iOS 上 Compat（软件页表 + TLB）是主后端**，Direct 仅在启动
+    探针发现足够大的空闲 VA 洞且待运行进程的布局放得下时才可作为可选
+    加速（默认关闭；实测很少发生）。macOS/Linux 桌面仍默认 Direct
+    （供性能实验与回归对照）。
+- 这正是同一台设备上 iSH-arm64 的做法（48 位软件页表 + 8192 TLB +
+  CoW + lazy reservation）；我们的区别是用拷贝 JIT 替代解释器。
+- 没有该权限**仍然需要**关注宿主 VA 预算：Compat 的 guest VA 不占宿主
+  VA，但
+  1. **backing 内存**（实际驻留的 guest 页）要宿主 VA；
+  2. **JIT 代码区**（MAP_JIT）要宿主 VA——不必像 crate 默认 1 GiB，
+     vane 用 64–256 MiB 可增长（满了按纪元回收），启动参数可调；
+  3. 宿主 App 自身 + dyld + 线程栈。
+  ⇒ 启动时探针（`mmap` hint 试洞 + `os_proc_available_memory()`）决定
+  两个预算：`backing_pool_bytes`（宿主映射池）与 `code_bytes`（JIT 区），
+  两者之和不得超过 App 可用 VA 与 jetsam 额度中较小者。
+
+### 10.2 iOS（无 entitlement）内存实现
+
+- 客机页 = 16 KiB（与宿主页一致；`AT_PAGESZ=16384`）。
+- 软件页表：48 位 guest VA（4 级/等价稀疏结构）；`PROT_NONE` 懒保留
+  （V8 128 GiB、Go 大保留）只写 VMA，不占任何宿主 VA。
+- backing：**有界宿主池**（一块/几块 `mmap` 保留区，容量 = 探针得到的
+  `backing_pool_bytes`，按 16 KiB 帧分配，Darwin 按需提交；池满 → 对
+  guest 返回 ENOMEM/触发回收；不重复 Darwin 的物理页管理）。
+  文件映射默认读入 backing 帧（按需分页，读文件由 Darwin VFS 做）；
+  VA 余额充足时可对文件映射改用宿主 `mmap(file)` chunk（零拷贝、page
+  cache 共享），预算不足时自动退回读入模式——选择结果记入 stats。
+- 软件 TLB：每线程 8192–16384 项带 ASID、6 条内联检查、冲突安全索引、
+  stretch、慢路径统一；`mprotect`/`munmap`/`ic ivau` 按页失效。
+- fork/COW：Mach VM `vm_copy`/`vm_remap` 把父进程 backing 页 COW 共享
+  到子进程 backing（不同宿主 VA 同一物理页，内核做 COW）；`clone
+  (CLONE_VM|CLONE_VFORK)`/posix_spawn 共享父空间到 exec 零拷贝。
+- 直接映射关闭时 §3.2 只用 Compat 发射模板；§2.3 的"Direct→Compat
+  降级"流程在没有 Direct 时自然不触发。若将来拿到 entitlement，只需
+  打开 Direct 窗口判定即可，不改其他层。
+
+### 10.3 性能预期与优化重点（Compat-only iOS）
+
+- 访存每条多 ~6 条检查 + 命中后 1–2 条访问；stretch 摊薄；分支靠
+  chained branch + BL/RET 配对 + svc 原生桩。
+- 预期：计算/内存型 ~1.5–2.5× 原生（对比 Direct 窗口可用时 1.1–1.3×），
+  Node（V8 代码翻译）~2–3×；仍远快于 iSH 的线程码解释器（3–30×）。
+  因此 iOS 上的优化顺序：svc 原生桩与 spawn/fork 成本 > TLB 6 条 +
+  stretch > 其它。
+- 文件读入 backing（无零拷贝）是 I/O 密集负载（npm/git/gcc）的额外
+  拷贝成本；VA 预算允许时优先走文件 chunk mmap 路径。
