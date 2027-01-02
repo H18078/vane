@@ -253,6 +253,13 @@ impl Engine {
             let off = self.bump;
             match translate(space, pc, off, self.region.size()) {
                 Ok(out) => {
+                    if out.uses_fp {
+                        // SAFETY: no translated code is running and `&mut
+                        // self` is exclusive; vector state is now live.
+                        unsafe {
+                            (*self.ctx.state()).fp_flag = 1;
+                        }
+                    }
                     // SAFETY: `off` is below the region size and `exec` is
                     // the executable base of the same mapping.
                     let entry = unsafe { self.region.exec().add(off) } as u64;

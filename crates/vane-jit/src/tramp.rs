@@ -175,8 +175,20 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, msr_nzcv(16));
         at += 4;
+        // Vector registers are only saved/restored once the guest has
+        // executed FP/SIMD code (`fp_flag`).
+        c.put(at, ldr_x(16, 31, off::FP_FLAG as u32));
+        at += 4;
+        let cbnz_fp = at;
+        at += 4;
+        let b_skip = at;
+        at += 4;
+        let do_fp = at;
         at = emit_vec_base(&mut c, at, 16);
         at = emit_load_vecs(&mut c, at);
+        let skip = at;
+        c.words[cbnz_fp / 4] = cbnz(true, 16, do_fp as i64 - cbnz_fp as i64);
+        c.words[b_skip / 4] = b(skip as i64 - b_skip as i64);
         at = emit_load_gprs(&mut c, at);
         c.put(at, br(17));
         at += 4;
@@ -191,8 +203,18 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, str_x(16, 31, off::NZCV as u32));
         at += 4;
+        c.put(at, ldr_x(16, 31, off::FP_FLAG as u32));
+        at += 4;
+        let cbnz_fp = at;
+        at += 4;
+        let b_skip = at;
+        at += 4;
+        let do_fp = at;
         at = emit_vec_base(&mut c, at, 16);
         at = emit_save_vecs(&mut c, at);
+        let skip = at;
+        c.words[cbnz_fp / 4] = cbnz(true, 16, do_fp as i64 - cbnz_fp as i64);
+        c.words[b_skip / 4] = b(skip as i64 - b_skip as i64);
         c.put(at, ldr_x(0, 31, off::REASON as u32));
         at += 4;
         c.put(at, ldr_x(16, 31, off::HOST_SP as u32));
@@ -246,8 +268,18 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, str_x(16, 31, off::NZCV as u32));
         at += 4;
+        c.put(at, ldr_x(16, 31, off::FP_FLAG as u32));
+        at += 4;
+        let cbnz_fp = at;
+        at += 4;
+        let b_skip = at;
+        at += 4;
+        let do_fp = at;
         at = emit_vec_base(&mut c, at, 16);
         at = emit_save_vecs(&mut c, at);
+        let skip = at;
+        c.words[cbnz_fp / 4] = cbnz(true, 16, do_fp as i64 - cbnz_fp as i64);
+        c.words[b_skip / 4] = b(skip as i64 - b_skip as i64);
         c.put(at, add_imm(0, 31, 0)); // mov x0, sp (state pointer)
         at += 4;
         c.put(at, ldr_x(1, 31, off::SLOW_RESUME as u32));
@@ -291,8 +323,18 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, msr_nzcv(16));
         at += 4;
+        c.put(at, ldr_x(16, 31, off::FP_FLAG as u32));
+        at += 4;
+        let cbnz_fp = at;
+        at += 4;
+        let b_skip = at;
+        at += 4;
+        let do_fp = at;
         at = emit_vec_base(&mut c, at, 16);
         at = emit_load_vecs(&mut c, at);
+        let skip = at;
+        c.words[cbnz_fp / 4] = cbnz(true, 16, do_fp as i64 - cbnz_fp as i64);
+        c.words[b_skip / 4] = b(skip as i64 - b_skip as i64);
         at = emit_load_gprs(&mut c, at);
         c.put(at, ldr_x(15, 31, off::SLOW_RESUME as u32));
         at += 4;

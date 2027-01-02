@@ -43,7 +43,8 @@ pub mod off {
     pub const EXTRA2: usize = 0x140;
     pub const SLOW_RESUME: usize = 0x148;
     pub const HOST_CTX: usize = 0x150;
-    pub const BORROW: usize = 0x158; // four slots of 8 bytes
+    pub const BORROW: usize = 0x158; // eight slots of 8 bytes
+    pub const FP_FLAG: usize = 0x198; // non-zero once the guest used FP/SIMD
     #[inline]
     pub const fn x(i: usize) -> usize {
         X0 + i * 8
@@ -74,7 +75,10 @@ pub struct CpuState {
     pub slow_resume: u64,
     pub host_ctx: u64,
     pub borrow: [u64; 8],
-    pub reserved: [u64; 5],
+    /// Set by the dispatcher when a block with FP/SIMD instructions is
+    /// installed, so vector registers only need saving when they are used.
+    pub fp_flag: u64,
+    pub reserved: [u64; 4],
 }
 
 // The JIT's emitted code depends on these offsets.
@@ -90,6 +94,7 @@ const _: () = assert!(std::mem::offset_of!(CpuState, exit_extra2) == off::EXTRA2
 const _: () = assert!(std::mem::offset_of!(CpuState, slow_resume) == off::SLOW_RESUME);
 const _: () = assert!(std::mem::offset_of!(CpuState, host_ctx) == off::HOST_CTX);
 const _: () = assert!(std::mem::offset_of!(CpuState, borrow) == off::BORROW);
+const _: () = assert!(std::mem::offset_of!(CpuState, fp_flag) == off::FP_FLAG);
 const _: () = assert!(std::mem::size_of::<CpuState>() <= 0x1F8);
 
 impl CpuState {
@@ -108,7 +113,8 @@ impl CpuState {
             slow_resume: 0,
             host_ctx: 0,
             borrow: [0; 8],
-            reserved: [0; 5],
+            fp_flag: 0,
+            reserved: [0; 4],
         }
     }
 }

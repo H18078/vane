@@ -42,6 +42,8 @@ pub struct BlockOut {
     pub total: usize,
     /// Offset from the block start of the descriptor area.
     pub desc_off: usize,
+    /// The block contains FP or SIMD instructions (vector state is live).
+    pub uses_fp: bool,
 }
 
 struct Tr<'a> {
@@ -54,6 +56,7 @@ struct Tr<'a> {
     // Per-instruction scratch state.
     named: u32,
     used: u32,
+    uses_fp: bool,
     /// Registers of X19..X29 currently lent out, restored in reverse order.
     borrows: [u8; MAX_BORROWS],
     nborrows: usize,
@@ -73,6 +76,7 @@ impl<'a> Tr<'a> {
             sites: Vec::new(),
             named: 0,
             used: 0,
+            uses_fp: false,
             borrows: [0; MAX_BORROWS],
             nborrows: 0,
         }
@@ -674,6 +678,7 @@ impl<'a> Tr<'a> {
             sites: self.sites,
             total,
             desc_off,
+            uses_fp: self.uses_fp,
         })
     }
 }
@@ -760,6 +765,9 @@ pub fn translate(
                 break;
             }
         };
+        if w & 0x0E00_0000 == 0x0E00_0000 {
+            tr.uses_fp = true;
+        }
         let mut terminal = false;
         match decode(w) {
             Kind::Nop => {}
