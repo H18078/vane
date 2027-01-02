@@ -128,6 +128,24 @@ instruction that leaves it: any branch, `svc`, a system-register instruction
 the dispatcher emulates, a page boundary, or 128 instructions. A block never
 crosses a 4 KiB guest page, so dropping a page's blocks is exact.
 
+Every block exit stores the exit reason (and, for branches, the next PC) in
+the state and jumps to the shared epilogue, which saves the guest GPRs and
+flags. A **branch** exit then consults the **jump cache** — a direct-mapped
+table of 16 384 `{ tag, target }` entries at a fixed offset above the state,
+keyed by `pc ^ (pc >> 16) ^ (pc >> 32)` so PCs a power of two apart do not
+always collide, with the low 16 bits of a generation counter in the tag's top
+bits. On a hit the epilogue reloads the guest's flags, GPRs and (when
+`fp_flag` is set) vectors from the state and branches straight into the
+target block: the dispatcher is not called and the host call frame stays
+untouched. On a miss, or for any other exit reason, it restores the host
+callee-saved registers and returns to Rust; the dispatcher translates the
+block, inserts it into the jump cache with the current generation and records
+it in the block table. Dropping translations bumps the generation (clearing
+the 256 KiB table only when the 16-bit counter wraps), so a stale entry can
+never be entered. The first entry of a run still goes through the trampoline;
+after that every branch that reaches a translated block chains in generated
+code.
+
 Every block ends by storing the guest registers back to `CpuState` (a fixed
 sequence shared by all blocks, the **epilogue** at the start of the code
 region) and jumps there with an exit reason in state: `BRANCH` (with the next

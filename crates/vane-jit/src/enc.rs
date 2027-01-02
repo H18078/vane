@@ -82,6 +82,25 @@ pub fn cmp(rn: u32, rm: u32) -> u32 {
     subs_reg(31, rn, rm)
 }
 
+/// `subs xzr, rn, #imm12` = `cmp rn, #imm12`.
+pub fn cmp_imm(rn: u32, imm12: u32) -> u32 {
+    debug_assert!(imm12 <= 0xFFF);
+    0xF100_0000 | (imm12 << 10) | (rn << 5) | 31
+}
+
+/// `orr rd, rn, rm` (shifted, LSL #0).
+pub fn orr_reg(rd: u32, rn: u32, rm: u32) -> u32 {
+    0xAA00_0000 | (rm << 16) | (rn << 5) | rd
+}
+
+/// `lsl rd, rn, #shift` for `shift` in 0..=63.
+pub fn lsl_imm(rd: u32, rn: u32, shift: u32) -> u32 {
+    debug_assert!(shift < 64);
+    let immr = (64 - shift) & 63;
+    let imms = 63 - shift;
+    0xD340_0000 | (immr << 16) | (imms << 10) | (rn << 5) | rd
+}
+
 /// `add rd, rn, rm, <extend> #shift`: option 0b010 UXTW, 0b011 LSL, 0b110 SXTW, 0b111 SXTX.
 pub fn add_ext(rd: u32, rn: u32, rm: u32, option: u32, shift: u32) -> u32 {
     0x8B20_0000 | (rm << 16) | ((option & 7) << 13) | ((shift & 7) << 10) | (rn << 5) | rd

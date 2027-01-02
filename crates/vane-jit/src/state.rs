@@ -27,6 +27,22 @@ pub const HELPER_STACK: usize = 0x20000; // 128 KiB
 
 pub const POISON_TAG: u64 = 0xFFFF_FFFF_FFFF_F000;
 
+/// Entries in the jump cache (a power of two). Each entry is `{ tag, target }`:
+/// `tag` is a guest PC with the cache generation in its top 16 bits, `target`
+/// the host address of the block translated from that PC.
+pub const JC_ENTRIES: usize = 1 << 14;
+pub const JC_ENTRY: usize = 16;
+pub const JC_BYTES: usize = JC_ENTRIES * JC_ENTRY;
+/// Offset of the jump cache from the state (which SP points at).
+pub const JC_BASE: usize = 0x1000;
+
+/// The jump cache slot for a guest PC: high bits are folded down so PCs a
+/// power of two apart do not always collide. Translated code computes the
+/// same value from `pc ^ (pc >> 16) ^ (pc >> 32)`.
+pub fn jc_index(pc: u64) -> usize {
+    ((pc ^ (pc >> 16) ^ (pc >> 32)) & (JC_ENTRIES as u64 - 1)) as usize
+}
+
 /// Offset of every `CpuState` field, from the state base (which is SP while
 /// guest code runs).
 pub mod off {
@@ -48,6 +64,8 @@ pub mod off {
     pub const STATS_SLOW: usize = 0x1A0; // slow-path helper calls (profiling)
     pub const STATS_FILL: usize = 0x1A8; // TLB entry fills
     pub const STATS_DONE: usize = 0x1B0; // accesses performed by the helper
+    pub const JC_GEN: usize = 0x1B8; // jump cache generation
+    pub const STATS_CHAIN: usize = 0x1C0; // branch exits served by the jump cache
     #[inline]
     pub const fn x(i: usize) -> usize {
         X0 + i * 8
@@ -87,7 +105,13 @@ pub struct CpuState {
     pub stats_fill: u64,
     /// Accesses the slow path performed itself (profiling only).
     pub stats_done: u64,
-    pub reserved: [u64; 1],
+    /// Jump cache generation; a nonzero 16-bit value stored in a tag's top
+    /// bits, bumped whenever cached blocks stop being valid.
+    pub jc_gen: u64,
+    /// Branch exits served by the jump cache without the dispatcher
+    /// (profiling only).
+    pub stats_chain: u64,
+    pub reserved: [u64; 2],
 }
 
 // The JIT's emitted code depends on these offsets.
@@ -107,6 +131,9 @@ const _: () = assert!(std::mem::offset_of!(CpuState, fp_flag) == off::FP_FLAG);
 const _: () = assert!(std::mem::offset_of!(CpuState, stats_slow) == off::STATS_SLOW);
 const _: () = assert!(std::mem::offset_of!(CpuState, stats_fill) == off::STATS_FILL);
 const _: () = assert!(std::mem::offset_of!(CpuState, stats_done) == off::STATS_DONE);
+const _: () = assert!(std::mem::offset_of!(CpuState, jc_gen) == off::JC_GEN);
+const _: () = assert!(std::mem::offset_of!(CpuState, stats_chain) == off::STATS_CHAIN);
+const _: () = assert!(std::mem::size_of::<CpuState>() <= JC_BASE);
 const _: () = assert!(std::mem::size_of::<CpuState>() <= 0x1F8);
 
 impl CpuState {
@@ -129,7 +156,9 @@ impl CpuState {
             stats_slow: 0,
             stats_fill: 0,
             stats_done: 0,
-            reserved: [0; 1],
+            jc_gen: 1,
+            stats_chain: 0,
+            reserved: [0; 2],
         }
     }
 }
@@ -154,7 +183,7 @@ unsafe impl Send for ThreadContext {}
 
 impl ThreadContext {
     pub fn new() -> ThreadContext {
-        let size = HELPER_STACK + STATE_OFF + std::mem::size_of::<CpuState>();
+        let size = HELPER_STACK + STATE_OFF + JC_BASE + JC_BYTES;
         let layout = Layout::from_size_align(size, 1 << 16).expect("valid layout");
         // SAFETY: `size` is non-zero (it includes STATE_OFF) and the layout
         // is valid; a null return is handled by the `expect` below.
@@ -205,6 +234,15 @@ impl ThreadContext {
         // the caller guarantees no translated code runs; the pointer is valid
         // and aligned (`state`).
         unsafe { &mut *self.state() }
+    }
+
+    /// The jump cache (`JC_ENTRIES` entries of 16 bytes), just above the
+    /// state at `JC_BASE`.
+    pub fn jc(&self) -> *mut u8 {
+        // SAFETY: the allocation is `STATE_OFF + JC_BASE + JC_BYTES` bytes
+        // above `raw`, and the jump cache fills exactly
+        // `[STATE_OFF + JC_BASE, STATE_OFF + JC_BASE + JC_BYTES)`.
+        unsafe { self.raw.as_ptr().add(STATE_OFF + JC_BASE) }
     }
 
     /// The vector save area (512 bytes, 16-byte aligned).

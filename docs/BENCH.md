@@ -36,6 +36,14 @@ Each run is a full `Process::new` + `run` (ELF load, stack setup, translation, e
   filled), `done` (accesses the helper performed itself) and `flushes`
   (block cache dropped). The CI `test-linux-arm64` job prints this line as
   `vane-stats`.
+- Jump cache (2027-01-02): every block exit returned to Rust, looked the
+  next PC up in a hash map and re-entered through the trampoline. The
+  epilogue now serves `EXIT_BRANCH` from a direct-mapped jump cache in
+  generated code (`chains` counter); `wc -l` on 612 KB went from
+  `exits=5,790,846` to `exits=1,438` (`chains=5,789,408`), `sha256sum` from
+  `exits=1,965,444` to `exits=874` (`chains=1,964,570`). The CI bench step
+  now records `hello`, `sha256sum`, `wc -l` and `awk` on the native runner
+  with this line printed.
 - Fix (2027-01-02): byte loops were calling the slow path once per byte
   (`wc -l` on a 612 KB file: `slow=1,230,470`, all of them TLB fills) even
   though only two pages were hot. The TLB was indexed by the low 11 bits of

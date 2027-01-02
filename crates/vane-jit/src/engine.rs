@@ -89,6 +89,8 @@ pub struct EngineStats {
     pub done: u64,
     /// Times the block cache and TLB were dropped.
     pub flushes: u64,
+    /// Branch exits served by the jump cache without the dispatcher.
+    pub chains: u64,
 }
 
 impl Engine {
@@ -123,6 +125,7 @@ impl Engine {
             fill: self.state_ref().stats_fill,
             done: self.state_ref().stats_done,
             flushes: self.flushes,
+            chains: self.state_ref().stats_chain,
         }
     }
 
@@ -140,6 +143,47 @@ impl Engine {
         self.blocks.clear();
         self.pages.clear();
         self.ctx.tlb_flush();
+        self.jc_invalidate();
+    }
+
+    /// Retire every jump cache entry by bumping the generation stored in its
+    /// tags. After 65535 bumps the generation wraps, so the table is cleared
+    /// then (256 KiB) instead of letting old entries look valid again.
+    fn jc_invalidate(&mut self) {
+        // SAFETY: `ctx.jc()` points at JC_BYTES bytes inside the context
+        // allocation.
+        let jc = self.ctx.jc();
+        // SAFETY: no translated code is running and `&mut self` is
+        // exclusive; the generation field is inside the state.
+        let st = unsafe { self.ctx.state_mut() };
+        let gen = (st.jc_gen + 1) & 0xFFFF;
+        if gen == 0 {
+            // SAFETY: `jc` is the jump cache (JC_BYTES bytes) and nothing
+            // else reads or writes it while no translated code runs.
+            unsafe { std::ptr::write_bytes(jc, 0, JC_BYTES) };
+            st.jc_gen = 1;
+        } else {
+            st.jc_gen = gen;
+        }
+    }
+
+    /// Cache `entry` (the host address of the block translated from `pc`) in
+    /// the jump cache, tagged with the current generation.
+    fn jc_insert(&mut self, pc: u64, entry: u64) {
+        // SAFETY: no translated code is running and `&mut self` is
+        // exclusive; guest PCs are below 2^48, so the generation fits in the
+        // tag's top 16 bits.
+        let gen = unsafe { (*self.ctx.state()).jc_gen };
+        let tag = pc | ((gen & 0xFFFF) << 48);
+        let slot = jc_index(pc);
+        // SAFETY: `slot < JC_ENTRIES`, so `slot * JC_ENTRY` is inside the
+        // jump cache (JC_ENTRIES * JC_ENTRY bytes at `ctx.jc()`), and the
+        // entry is 16-byte aligned.
+        unsafe {
+            let e = self.ctx.jc().add(slot * JC_ENTRY) as *mut u64;
+            e.write_unaligned(tag);
+            e.add(1).write_unaligned(entry);
+        }
     }
 
     /// Drop the blocks of one guest page and empty the TLB (ic ivau, mprotect).
@@ -152,6 +196,7 @@ impl Engine {
             }
         }
         self.ctx.tlb_flush();
+        self.jc_invalidate();
     }
 
     fn reset_code(&mut self) {
@@ -159,6 +204,7 @@ impl Engine {
         self.blocks.clear();
         self.pages.clear();
         self.ctx.tlb_flush();
+        self.jc_invalidate();
     }
 
     /// Enter translated code through the region's trampoline.
@@ -329,6 +375,7 @@ impl Engine {
                     self.bump = off + out.total;
                     self.blocks.insert(pc, entry);
                     self.translations += 1;
+                    self.jc_insert(pc, entry);
                     self.pages.entry(pc >> 12).or_default().push(pc);
                     return Ok(entry);
                 }

@@ -14,10 +14,18 @@ case "$VANE" in /*) ;; *) VANE=$(cd "$(dirname "$VANE")" && pwd)/$(basename "$VA
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 
+save_bb() {
+    # CI sets VANE_BUSYBOX_SAVE to reuse the fetched binary for benchmarks.
+    if [ -n "${VANE_BUSYBOX_SAVE:-}" ]; then
+        cp "$1/bb" "$VANE_BUSYBOX_SAVE" || return 1
+    fi
+    return 0
+}
+
 fetch_busybox() {
     dest=$1
     if [ -n "${VANE_BUSYBOX:-}" ]; then
-        cp "$VANE_BUSYBOX" "$dest/bb" && chmod +x "$dest/bb" && return 0
+        cp "$VANE_BUSYBOX" "$dest/bb" && chmod +x "$dest/bb" && save_bb "$dest" && return 0
     fi
     if command -v apk >/dev/null 2>&1; then
         mkdir -p "$dest/apk"
@@ -25,7 +33,7 @@ fetch_busybox() {
         f=$(ls "$dest/apk"/busybox-static-*.apk 2>/dev/null | head -1)
         [ -n "$f" ] || return 1
         tar xzf "$f" -C "$dest/apk" bin/busybox.static || return 1
-        cp "$dest/apk/bin/busybox.static" "$dest/bb" && chmod +x "$dest/bb" && return 0
+        cp "$dest/apk/bin/busybox.static" "$dest/bb" && chmod +x "$dest/bb" && save_bb "$dest" && save_bb "$dest" && return 0
     fi
     base=https://dl-cdn.alpinelinux.org/alpine/latest-stable/main/aarch64
     mkdir -p "$dest/apk"
@@ -40,7 +48,7 @@ fetch_busybox() {
     [ -n "$ver" ] || return 1
     curl -fsSL -o "$dest/apk/bb.apk" "$base/busybox-static-$ver.apk" || return 1
     tar xzf "$dest/apk/bb.apk" -C "$dest/apk" bin/busybox.static || return 1
-    cp "$dest/apk/bin/busybox.static" "$dest/bb" && chmod +x "$dest/bb"
+    cp "$dest/apk/bin/busybox.static" "$dest/bb" && chmod +x "$dest/bb" && save_bb "$dest"
 }
 
 mkdir -p "$WORK/bbin"

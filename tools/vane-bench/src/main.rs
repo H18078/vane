@@ -114,8 +114,8 @@ fn main() {
     if std::env::var_os("VANE_STATS").is_some() {
         if let Some(s) = last_stats {
             eprintln!(
-                "vane-stats: exits={} translations={} slow={} fill={} done={} flushes={}",
-                s.exits, s.translations, s.slow, s.fill, s.done, s.flushes
+                "vane-stats: exits={} translations={} chains={} slow={} fill={} done={} flushes={}",
+                s.exits, s.translations, s.chains, s.slow, s.fill, s.done, s.flushes
             );
         }
     }

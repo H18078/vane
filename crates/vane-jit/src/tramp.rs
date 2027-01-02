@@ -7,7 +7,7 @@
 //! and the shared slow-path stub.
 
 use crate::enc::*;
-use crate::state::{off, TLB_TABLE};
+use crate::state::{off, EXIT_BRANCH, JC_BASE, TLB_TABLE};
 use vane_host::JitRegion;
 
 pub const OFF_TRAMPOLINE: usize = 0x000;
@@ -203,6 +203,8 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, str_x(16, 31, off::NZCV as u32));
         at += 4;
+        // Vector registers are only saved/restored once the guest has
+        // executed FP/SIMD code (`fp_flag`).
         c.put(at, ldr_x(16, 31, off::FP_FLAG as u32));
         at += 4;
         let cbnz_fp = at;
@@ -215,6 +217,81 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         let skip = at;
         c.words[cbnz_fp / 4] = cbnz(true, 16, do_fp as i64 - cbnz_fp as i64);
         c.words[b_skip / 4] = b(skip as i64 - b_skip as i64);
+
+        // ---- jump cache: a branch exit whose target is cached goes straight
+        // into the cached block (guest registers reloaded from the state)
+        // instead of returning to the dispatcher.
+        c.put(at, ldr_x(16, 31, off::REASON as u32));
+        at += 4;
+        c.put(at, cmp_imm(16, EXIT_BRANCH as u32));
+        at += 4;
+        let b_not_branch = at;
+        at += 4;
+        c.put(at, ldr_x(0, 31, off::PC as u32)); // x0 = pc
+        at += 4;
+        c.put(at, ldr_x(16, 31, off::JC_GEN as u32));
+        at += 4;
+        c.put(at, ubfx(16, 16, 0, 16)); // generation (16 bits)
+        at += 4;
+        c.put(at, lsl_imm(16, 16, 48));
+        at += 4;
+        c.put(at, orr_reg(16, 0, 16)); // expected tag = pc | gen << 48
+        at += 4;
+        // slot = (pc ^ pc >> 16 ^ pc >> 32) & (JC_ENTRIES - 1)
+        c.put(at, ubfx(1, 0, 16, 48)); // x1 = pc >> 16
+        at += 4;
+        c.put(at, eor_shift(2, 0, 1, 0, 0)); // x2 = pc ^ pc >> 16
+        at += 4;
+        c.put(at, ubfx(1, 0, 32, 32)); // x1 = pc >> 32
+        at += 4;
+        c.put(at, eor_shift(2, 2, 1, 0, 0));
+        at += 4;
+        c.put(at, ubfx(2, 2, 0, 14));
+        at += 4;
+        // address = sp + JC_BASE + slot * 16
+        c.put(at, add_imm_sh(1, 31, (JC_BASE >> 12) as u32));
+        at += 4;
+        c.put(at, add_reg(1, 1, 2, 0, 4));
+        at += 4;
+        c.put(at, ldp_x(2, 3, 1, 0)); // x2 = tag, x3 = target
+        at += 4;
+        c.put(at, cmp(2, 16));
+        at += 4;
+        let b_miss = at;
+        at += 4;
+        c.put(at, mov_reg(17, 3)); // x17 = target (survives the reloads)
+        at += 4;
+        c.put(at, ldr_x(16, 31, off::STATS_CHAIN as u32));
+        at += 4;
+        c.put(at, add_imm(16, 16, 1));
+        at += 4;
+        c.put(at, str_x(16, 31, off::STATS_CHAIN as u32));
+        at += 4;
+        // hit: restore the guest's flags, vectors and GPRs, then enter the
+        // cached block. SP is still the state pointer, so the block starts
+        // in exactly the state the trampoline would have handed it.
+        c.put(at, ldr_x(16, 31, off::NZCV as u32));
+        at += 4;
+        c.put(at, msr_nzcv(16));
+        at += 4;
+        c.put(at, ldr_x(16, 31, off::FP_FLAG as u32));
+        at += 4;
+        let cbnz_fp = at;
+        at += 4;
+        let b_skip = at;
+        at += 4;
+        let do_fp = at;
+        at = emit_vec_base(&mut c, at, 16);
+        at = emit_load_vecs(&mut c, at);
+        let skip = at;
+        c.words[cbnz_fp / 4] = cbnz(true, 16, do_fp as i64 - cbnz_fp as i64);
+        c.words[b_skip / 4] = b(skip as i64 - b_skip as i64);
+        at = emit_load_gprs(&mut c, at);
+        c.put(at, br(17));
+        at += 4;
+
+        // ---- exit to the dispatcher
+        let normal = at;
         c.put(at, ldr_x(0, 31, off::REASON as u32));
         at += 4;
         c.put(at, ldr_x(16, 31, off::HOST_SP as u32));
@@ -247,6 +324,9 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, ret(30));
         at += 4;
+        // b.ne to the dispatcher exit (condition code 1 = NE)
+        c.words[b_not_branch / 4] = bcond(1, normal as i64 - b_not_branch as i64);
+        c.words[b_miss / 4] = bcond(1, normal as i64 - b_miss as i64);
         debug_assert!(at <= OFF_HELPER_TRAMP);
     }
 
@@ -365,7 +445,7 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::CpuState;
+    use crate::state::{jc_index, CpuState, EXIT_SYSCALL};
 
     fn region() -> JitRegion {
         vane_host::map_jit(1 << 20).expect("map_jit")
@@ -415,6 +495,74 @@ mod tests {
             assert_eq!(st.x[3], 0xAAAA, "guest x3 survives the round trip");
             assert_eq!(st.nzcv, 0x6000_0000);
             assert_eq!(st.sp, 0xDEAD_BEEF);
+        }
+    }
+
+    #[test]
+    fn jump_cache_chains_branch_exit() {
+        let r = region();
+        extern "C" fn dummy(_st: *mut CpuState, _desc: *const crate::slow::SiteDesc) -> u64 {
+            0
+        }
+        emit_header(r, dummy as *const () as usize).unwrap();
+        let write = |off: usize, words: &[u32]| {
+            r.begin_write();
+            // SAFETY: every caller writes a short sequence at `OFF_BLOCKS`
+            // or `OFF_BLOCKS + 0x100`, inside the 1 MiB region, through its
+            // writable alias.
+            unsafe {
+                let base = (r.write() as *mut u32).add(off / 4);
+                for (i, w) in words.iter().enumerate() {
+                    base.add(i).write_unaligned(*w);
+                }
+            }
+            r.end_write();
+        };
+        // Block A: exits BRANCH to pc 0x1234.
+        let mut a = vec![];
+        emit_mov64(&mut a, 15, 0x1234);
+        a.push(movz(16, 1, 0));
+        a.push(str_x(16, 31, off::REASON as u32));
+        a.push(str_x(15, 31, off::PC as u32));
+        let a_at = OFF_BLOCKS + a.len() * 4;
+        a.push(b(OFF_EPILOGUE as i64 - a_at as i64));
+        write(OFF_BLOCKS, &a);
+        // Block B (the jump cache target): exits SYSCALL with pc 0x5678.
+        let mut blk = vec![];
+        emit_mov64(&mut blk, 15, 0x5678);
+        blk.push(str_x(15, 31, off::PC as u32));
+        blk.push(movz(16, 2, 0));
+        blk.push(str_x(16, 31, off::REASON as u32));
+        let b_at = OFF_BLOCKS + 0x100 + blk.len() * 4;
+        blk.push(b(OFF_EPILOGUE as i64 - b_at as i64));
+        write(OFF_BLOCKS + 0x100, &blk);
+        vane_host::flush_icache(r.exec(), OFF_BLOCKS + 0x200);
+        let mut ctx = crate::state::ThreadContext::new();
+        let jc = ctx.jc();
+        {
+            // SAFETY: single-threaded test; nothing else borrows `ctx`.
+            let st = unsafe { ctx.state_mut() };
+            st.x[3] = 0xAAAA;
+            let slot = jc_index(0x1234);
+            // SAFETY: `slot < JC_ENTRIES`, so this is inside the jump cache
+            // and 16-byte aligned.
+            unsafe {
+                let e = jc.add(slot * crate::state::JC_ENTRY) as *mut u64;
+                e.write_unaligned(0x1234 | (st.jc_gen << 48));
+                e.add(1)
+                    .write_unaligned(r.exec() as u64 + (OFF_BLOCKS + 0x100) as u64);
+            }
+            // SAFETY: the region starts with the trampoline whose ABI is
+            // `extern "C" fn(*mut CpuState, u64) -> u64`.
+            let enter: extern "C" fn(*mut CpuState, u64) -> u64 =
+                unsafe { std::mem::transmute(r.exec().add(OFF_TRAMPOLINE)) };
+            let reason = enter(st as *mut CpuState, r.exec() as u64 + OFF_BLOCKS as u64);
+            // Block A's branch exit was served by the jump cache: the
+            // dispatcher never saw it, and block B returned SYSCALL itself.
+            assert_eq!(reason, EXIT_SYSCALL);
+            assert_eq!(st.pc, 0x5678);
+            assert_eq!(st.x[3], 0xAAAA);
+            assert_eq!(st.stats_chain, 1);
         }
     }
 }
