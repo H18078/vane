@@ -111,6 +111,8 @@ pub enum MKind {
         v: bool,
         bytes: u8,
         signed: bool,
+        /// LDRSB/LDRSH with a W destination: sign-extend to 32 bits only.
+        dest32: bool,
     },
     /// Emitted as the guest's own instruction with the base register swapped
     /// for the host address: pairs, exclusives, atomics, structured SIMD.
@@ -229,7 +231,9 @@ fn simple(list: &[Field]) -> Kind {
 
 fn decode_dp_imm(w: u32) -> Kind {
     match w & 0x1F80_0000 {
-        0x1000_0000 => {
+        // ADR / ADRP: bits 28:24 are 10000 and bit 23 is already part of
+        // immhi, so match only the five fixed bits.
+        _ if w & 0x1F00_0000 == 0x1000_0000 => {
             // ADR / ADRP
             let immlo = ((w >> 29) & 3) as i64;
             let immhi = ((w >> 5) & 0x7FFFF) as i64;
@@ -252,15 +256,16 @@ fn decode_dp_imm(w: u32) -> Kind {
                 RN_SP,
             ])
         }
+        // Logical (immediate): AND/ORR/EOR/ANDS. Rd=31 is SP for the
+        // non-flag-setting forms and XZR for ANDS; Rn=31 is always XZR.
         0x1200_0000 => {
-            // Logical (immediate): opc[30:29]; ANDS has rd=XZR at 31.
             let opc = (w >> 29) & 3;
             simple(&[
                 Field {
                     shift: 0,
                     sp: opc != 3,
                 },
-                RN_SP,
+                RN,
             ])
         }
         0x1280_0000 => simple(&[RD]),         // Move wide (immediate)
@@ -334,6 +339,12 @@ fn decode_simd_fp(w: u32) -> Kind {
     }
     if w & 0x7F3F_FC00 == 0x1E38_0000 {
         return simple(&[RD]); // FCVT[ASMNPZ][SU] Wd/Xd, Sn/Dn
+    }
+    if w & 0x7F3F_FC00 == 0x1E2E_0000 {
+        return simple(&[RD]); // FMOV Xd, Vn.D[1]
+    }
+    if w & 0x7F3F_FC00 == 0x1E2F_0000 {
+        return simple(&[RN]); // FMOV Vd.D[1], Xn
     }
     if w & 0x7F3F_FC00 == 0x1E22_0000 {
         return simple(&[RN]); // SCVTF/UCVTF Sd/Dd, Wn/Xn
@@ -560,6 +571,7 @@ fn decode_ldst(w: u32) -> Kind {
                 v: vflag,
                 bytes,
                 signed,
+                dest32: false,
             },
             mode: AMode::Literal(off),
             rn: 31,
@@ -779,24 +791,22 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
     let rt = (w & 31) as u8;
     let rn = ((w >> 5) & 31) as u8;
 
-    if v == 0 && opc == 3 {
-        return Kind::Unsupported;
-    }
-    if v == 0 && size == 3 && opc == 2 {
-        return Kind::Nop; // PRFM (unsigned offset / register / unscaled)
-    }
-    let (bytes, signed, load) = if v == 0 {
-        match opc {
-            0 => (1u8 << size, false, false),
-            1 => (1u8 << size, false, true),
-            2 => (1u8 << size, true, true),
+    // opc for integer forms: 0 store, 1 load, 2 load signed to X,
+    // 3 load signed to W (LDRSB/LDRSH only; size 3 opc 2 is PRFM).
+    let (bytes, signed, load, dest32) = if v == 0 {
+        match (opc, size) {
+            (0, _) => (1u8 << size, false, false, false),
+            (1, _) => (1u8 << size, false, true, false),
+            (2, 3) => return Kind::Nop, // PRFM (unsigned offset / register / unscaled)
+            (2, _) => (1u8 << size, true, true, false),
+            (3, 0 | 1) => (1u8 << size, true, true, true),
             _ => return Kind::Unsupported,
         }
     } else {
         match opc {
-            0 => (1u8 << size, false, false),
-            1 => (1u8 << size, false, true),
-            2 | 3 if size == 0 => (16u8, false, opc == 3), // Q: 16 bytes
+            0 => (1u8 << size, false, false, false),
+            1 => (1u8 << size, false, true, false),
+            2 | 3 if size == 0 => (16u8, false, opc == 3, false), // Q: 16 bytes
             _ => return Kind::Unsupported,
         }
     };
@@ -806,6 +816,7 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
         v: v == 1,
         bytes,
         signed,
+        dest32,
     };
 
     let raw: u32;
@@ -1043,6 +1054,7 @@ mod tests {
                     v: false,
                     bytes: 8,
                     signed: false,
+                    dest32: false,
                 }
                 && m.mode == AMode::Base
                 && m.access == Access::Load
@@ -1055,6 +1067,7 @@ mod tests {
                         v: false,
                         bytes: 4,
                         signed: false,
+                        dest32: false,
                     }
         });
         check(0xf97ffc20, &|m| m.mode == AMode::Off(32760));
@@ -1105,6 +1118,7 @@ mod tests {
                     v: true,
                     bytes: 16,
                     signed: false,
+                    dest32: false,
                 }
                 && m.access == Access::Store
         });
@@ -1115,6 +1129,7 @@ mod tests {
                     v: true,
                     bytes: 16,
                     signed: false,
+                    dest32: false,
                 }
                 && m.mode == AMode::Off(16)
         });
@@ -1125,6 +1140,7 @@ mod tests {
                     v: true,
                     bytes: 8,
                     signed: false,
+                    dest32: false,
                 }
         });
         check(0x7d400020, &|m| {
@@ -1134,6 +1150,7 @@ mod tests {
                     v: true,
                     bytes: 2,
                     signed: false,
+                    dest32: false,
                 }
         });
         check(0x3d400020, &|m| {
@@ -1143,6 +1160,7 @@ mod tests {
                     v: true,
                     bytes: 1,
                     signed: false,
+                    dest32: false,
                 }
         });
         check(0x3cc10420, &|m| m.mode == AMode::Post(16));
@@ -1155,6 +1173,7 @@ mod tests {
                         v: false,
                         bytes: 8,
                         signed: false,
+                        dest32: false,
                     }
         });
         check(0x9c000c60, &|m| {
@@ -1165,6 +1184,7 @@ mod tests {
                         v: true,
                         bytes: 16,
                         signed: false,
+                        dest32: false,
                     }
         });
         // pairs

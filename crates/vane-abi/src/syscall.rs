@@ -379,7 +379,13 @@ fn dispatch(
             Ok(0)
         }
         // ------------------------------------------------ memory
-        BRK => Ok(space.brk(args[0]) as i64),
+        BRK => {
+            let r = space.brk(args[0]);
+            // Growing only adds pages, but shrinking returns frames to the
+            // allocator: cached translations may point at recycled frames.
+            env.pending_tlb = TlbAction::FlushAll;
+            Ok(r as i64)
+        }
         MMAP => do_mmap(env, space, args),
         MUNMAP => {
             space.unmap(args[0], args[1])?;

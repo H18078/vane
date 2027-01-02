@@ -102,36 +102,99 @@ fn main() {
     }
 }
 
-/// Debug aid: report the faulting address and pc of a host SIGSEGV instead
-/// of dying silently (set VANE_SEGV_REPORT=1).
+/// If translated code takes a host SIGSEGV (an engine bug or a guest fault
+/// that missed the slow path), report the faulting address and pc instead of
+/// dying silently. Uses only async-signal-safe calls.
 fn install_segv_reporter() {
-    if std::env::var_os("VANE_SEGV_REPORT").is_none() {
-        return;
-    }
     #[cfg(target_os = "linux")]
     {
         extern "C" fn handler(_sig: i32, info: *mut libc::siginfo_t, uctx: *mut libc::c_void) {
             // SAFETY: the kernel passes valid pointers to the handler.
             unsafe {
-                let addr = (*info).si_addr();
-                let uc = &*(uctx as *const libc::ucontext_t);
-                let mc = &uc.uc_mcontext;
-                eprintln!(
-                    "vane: host SIGSEGV at addr={:#x} pc={:#x} sp={:#x}",
-                    addr as usize, mc.pc as usize, mc.sp as usize
-                );
-                for r in [1usize, 2, 15, 16, 19, 20, 21, 29, 30] {
-                    eprintln!("  x{} = {:#x}", r, mc.regs[r] as usize);
+                let addr = (*info).si_addr() as usize;
+                let uc = *(uctx as *const libc::ucontext_t);
+                let mut buf = [0u8; 256];
+                let mut n = 0;
+                let mut put = |s: &[u8]| {
+                    let take = s.len().min(buf.len() - n);
+                    buf[n..n + take].copy_from_slice(&s[..take]);
+                    n += take;
+                };
+                let num = |v: usize, put: &mut dyn FnMut(&[u8])| {
+                    let mut tmp = [0u8; 18];
+                    let mut k = tmp.len();
+                    let mut v = v;
+                    loop {
+                        k -= 1;
+                        tmp[k] = b"0123456789abcdef"[v & 15];
+                        v >>= 4;
+                        if v == 0 {
+                            break;
+                        }
+                    }
+                    put(b"0x");
+                    put(&tmp[k..]);
+                };
+                put(b"vane: host SIGSEGV addr=");
+                num(addr, &mut put);
+                put(b" pc=");
+                num(uc.uc_mcontext.pc as usize, &mut put);
+                put(b" sp=");
+                num(uc.uc_mcontext.sp as usize, &mut put);
+                put(b"\n");
+                libc::write(2, buf.as_ptr() as *const libc::c_void, n);
+                // While translated code runs, SP is the CpuState.
+                let st = uc.uc_mcontext.sp as usize as *const u64;
+                if st as usize > 0x1000 {
+                    let mut line = [0u8; 256];
+                    let mut m = 0;
+                    let mut put2 = |s: &[u8]| {
+                        let take = s.len().min(line.len() - m);
+                        line[m..m + take].copy_from_slice(&s[..take]);
+                        m += take;
+                    };
+                    let num2 = |v: u64, put2: &mut dyn FnMut(&[u8])| {
+                        let mut tmp = [0u8; 18];
+                        let mut k = tmp.len();
+                        let mut v = v;
+                        loop {
+                            k -= 1;
+                            tmp[k] = b"0123456789abcdef"[(v & 15) as usize];
+                            v >>= 4;
+                            if v == 0 {
+                                break;
+                            }
+                        }
+                        put2(b"0x");
+                        put2(&tmp[k..]);
+                    };
+                    // Guest pc, x30, and every register from the state.
+                    put2(b"  guest: pc=");
+                    num2(std::ptr::read_volatile(st.add(0x110 / 8)), &mut put2);
+                    put2(b" x30=");
+                    num2(std::ptr::read_volatile(st.add(0x100 / 8)), &mut put2);
+                    put2(b"\n");
+                    for i in 0..31usize {
+                        let v = std::ptr::read_volatile(st.add((0x10 + 8 * i) / 8));
+                        put2(b" x");
+                        num2(i as u64, &mut put2);
+                        put2(b"=");
+                        num2(v, &mut put2);
+                        if i % 4 == 3 {
+                            put2(b"\n");
+                        }
+                    }
+                    put2(b"\n");
+                    libc::write(2, line.as_ptr() as *const libc::c_void, m);
                 }
-                let _ = uc;
                 libc::_exit(139);
             }
         }
-        // SAFETY: sigaction with a valid handler and zeroed mask.
+        // SAFETY: sigaction with a valid handler and zeroed flags/mask.
         unsafe {
             let mut sa: libc::sigaction = std::mem::zeroed();
             sa.sa_sigaction = handler as *const () as usize;
-            sa.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            sa.sa_flags = libc::SA_SIGINFO;
             libc::sigaction(libc::SIGSEGV, &sa, std::ptr::null_mut());
         }
     }

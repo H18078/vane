@@ -221,6 +221,14 @@ impl<'a> Tr<'a> {
             self.ldr_state(b as u32, off::SP);
             bsp = Some(b);
         }
+        // Guest X15..X17 are scratch in translated code: the state is their
+        // authority between instructions, so load the ones this instruction
+        // names before running it (and store them back below).
+        for r in 15..=17u8 {
+            if named & (1 << r) != 0 {
+                self.ldr_state(r as u32, off::x(r as usize));
+            }
+        }
         let mut rw = w;
         if let Some(b) = b18 {
             for f in fields.iter() {
@@ -486,7 +494,6 @@ impl<'a> Tr<'a> {
         }
 
         // ---- TLB fast path
-        let retry_idx = self.fast.len();
         let size = mem_bytes(info);
         let store_table = !matches!(info.access, Access::Load);
         // `idx` and `tag` only live up to the branch and may use X15..X17;
@@ -494,6 +501,11 @@ impl<'a> Tr<'a> {
         let idx = self.take_scratch();
         let tag = self.take_scratch();
         let delta = self.take_borrow();
+        // The retry point comes after the borrow saves that the allocations
+        // above may have emitted: those hold the guest register values and
+        // must not run again with whatever the slow stub left in the
+        // borrowed registers.
+        let retry_idx = self.fast.len();
         if size > 1 {
             self.emit(add_imm(idx as u32, a_reg as u32, size - 1));
             self.emit(ubfx(idx as u32, idx as u32, 12, 11));
@@ -527,8 +539,10 @@ impl<'a> Tr<'a> {
                 v,
                 bytes,
                 signed,
+                dest32,
             } => {
-                let (sz, opc, vbit) = single_params(bytes, signed, info.access == Access::Load, v);
+                let (sz, opc, vbit) =
+                    single_params(bytes, signed, info.access == Access::Load, v, dest32);
                 let rt_actual: u32 = if v {
                     rt as u32
                 } else if rt == 18 {
@@ -674,7 +688,13 @@ pub fn mem_bytes(info: &MemInfo) -> u32 {
     }
 }
 
-pub fn single_params(bytes: u8, signed: bool, load: bool, v: bool) -> (u32, u32, u32) {
+pub fn single_params(
+    bytes: u8,
+    signed: bool,
+    load: bool,
+    v: bool,
+    dest32: bool,
+) -> (u32, u32, u32) {
     if v {
         if bytes == 16 {
             (0, if load { 3 } else { 2 }, 1)
@@ -698,7 +718,11 @@ pub fn single_params(bytes: u8, signed: bool, load: bool, v: bool) -> (u32, u32,
         };
         let opc = if load {
             if signed {
-                2
+                if dest32 {
+                    3 // LDRSB/LDRSH to W
+                } else {
+                    2
+                }
             } else {
                 1
             }

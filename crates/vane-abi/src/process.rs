@@ -608,3 +608,83 @@ fn setup_stack(
     debug_assert!(sp % 16 == 0);
     Ok(sp)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stack_layout(argv: &[&[u8]], envp: &[&[u8]]) -> (u64, Box<AddressSpace>) {
+        let mut space = Box::new(AddressSpace::new(64 * 4096).unwrap());
+        let info = vane_core::elf::ElfInfo {
+            entry: 0x400000,
+            phdr: 0x400040,
+            phent: 56,
+            phnum: 2,
+            bias: 0,
+            brk_start: 0x420000,
+            has_dynamic: false,
+        };
+        let argv: Vec<Vec<u8>> = argv.iter().map(|a| a.to_vec()).collect();
+        let envp: Vec<Vec<u8>> = envp.iter().map(|e| e.to_vec()).collect();
+        let sp = setup_stack(&mut space, &info, &argv, &envp, b"/bin/x").unwrap();
+        (sp, space)
+    }
+
+    fn read_u64(space: &mut AddressSpace, addr: u64) -> u64 {
+        let mut b = [0u8; 8];
+        space.read_bytes(addr, &mut b).unwrap();
+        u64::from_le_bytes(b)
+    }
+
+    fn read_cstr(space: &mut AddressSpace, addr: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        for i in 0..256u64 {
+            let mut b = [0u8; 1];
+            space.read_bytes(addr + i, &mut b).unwrap();
+            if b[0] == 0 {
+                break;
+            }
+            out.push(b[0]);
+        }
+        out
+    }
+
+    #[test]
+    fn initial_stack_has_intact_strings_and_pointers() {
+        let argv: &[&[u8]] = &[b"/bin/envdump", b"a1", b"b 2"];
+        let envp: &[&[u8]] = &[b"HOME=/h", b"PATH=/bin", b"VANE_TEST_VAR=xyz"];
+        let (sp, mut space) = stack_layout(argv, envp);
+        assert_eq!(sp % 16, 0, "sp must be 16-byte aligned");
+        assert_eq!(read_u64(&mut space, sp), 3, "argc");
+        for (i, a) in argv.iter().enumerate() {
+            let p = read_u64(&mut space, sp + 8 + 8 * i as u64);
+            assert_eq!(read_cstr(&mut space, p), *a, "argv[{}]", i);
+        }
+        assert_eq!(read_u64(&mut space, sp + 8 + 8 * argv.len() as u64), 0);
+        for (i, e) in envp.iter().enumerate() {
+            let p = read_u64(&mut space, sp + 8 + 8 * (argv.len() + 1 + i) as u64);
+            assert_eq!(read_cstr(&mut space, p), *e, "envp[{}]", i);
+        }
+        assert_eq!(
+            read_u64(
+                &mut space,
+                sp + 8 + 8 * (argv.len() + 1 + envp.len()) as u64
+            ),
+            0
+        );
+        // auxv starts after that NULL and ends with AT_NULL.
+        let aux = sp + 8 * (argv.len() + envp.len() + 3) as u64;
+        let mut a = aux;
+        let mut seen = 0;
+        loop {
+            let k = read_u64(&mut space, a);
+            if k == 0 {
+                break;
+            }
+            seen += 1;
+            a += 16;
+            assert!(seen < 64);
+        }
+        assert!(seen >= 10, "expected a real auxv, saw {} entries", seen);
+    }
+}

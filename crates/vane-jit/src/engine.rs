@@ -63,20 +63,11 @@ pub enum RunResult {
     Error(String),
 }
 
-const JCACHE: usize = 65536;
-
-#[derive(Clone, Copy, Default)]
-struct JEntry {
-    pc: u64,
-    entry: u64,
-}
-
 pub struct Engine {
     region: JitRegion,
     bump: usize,
     blocks: HashMap<u64, u64>,
     pages: HashMap<u64, Vec<u64>>,
-    jcache: Vec<JEntry>,
     ctx: ThreadContext,
 }
 
@@ -88,7 +79,6 @@ impl Engine {
             bump: OFF_BLOCKS,
             blocks: HashMap::new(),
             pages: HashMap::new(),
-            jcache: vec![JEntry::default(); JCACHE],
             ctx: ThreadContext::new(),
         })
     }
@@ -113,7 +103,6 @@ impl Engine {
     pub fn flush_translations(&mut self) {
         self.blocks.clear();
         self.pages.clear();
-        self.jcache_clear();
         self.ctx.tlb_flush();
     }
 
@@ -125,21 +114,13 @@ impl Engine {
                 self.blocks.remove(&pc);
             }
         }
-        self.jcache_clear();
         self.ctx.tlb_flush();
-    }
-
-    fn jcache_clear(&mut self) {
-        for e in self.jcache.iter_mut() {
-            *e = JEntry::default();
-        }
     }
 
     fn reset_code(&mut self) {
         self.bump = OFF_BLOCKS;
         self.blocks.clear();
         self.pages.clear();
-        self.jcache_clear();
         self.ctx.tlb_flush();
     }
 
@@ -264,13 +245,7 @@ impl Engine {
     }
 
     fn block_for(&mut self, space: &mut AddressSpace, pc: u64) -> Result<u64, TransErr> {
-        let idx = jhash(pc);
-        let je = self.jcache[idx];
-        if je.pc == pc && je.entry != 0 {
-            return Ok(je.entry);
-        }
         if let Some(&e) = self.blocks.get(&pc) {
-            self.jcache[idx] = JEntry { pc, entry: e };
             return Ok(e);
         }
         let mut attempt = 0;
@@ -307,7 +282,6 @@ impl Engine {
                     self.bump = off + out.total;
                     self.blocks.insert(pc, entry);
                     self.pages.entry(pc >> 12).or_default().push(pc);
-                    self.jcache[idx] = JEntry { pc, entry };
                     return Ok(entry);
                 }
                 Err(TransErr::RegionFull) => {
@@ -330,8 +304,4 @@ fn flow_result(f: Flow) -> Option<RunResult> {
         Flow::Exit(c) => Some(RunResult::Exited(c)),
         Flow::Error(e) => Some(RunResult::Error(e)),
     }
-}
-
-fn jhash(pc: u64) -> usize {
-    ((pc >> 2).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 48) as usize & (JCACHE - 1)
 }

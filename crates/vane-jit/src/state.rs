@@ -17,8 +17,13 @@ pub const TLB_TABLE: usize = TLB_ENTRIES * TLB_ENTRY; // 32 KiB
 /// The vector save area ends where the store TLB begins, 512 bytes below it.
 pub const VEC_SAVE: usize = 2 * TLB_TABLE + 512;
 /// Offset of `CpuState` (and host SP while running guest code) from the base
-/// of a `ThreadContext` allocation.
+/// of the data area inside a `ThreadContext` allocation.
 pub const STATE_OFF: usize = 2 * TLB_TABLE + 4096; // 0x11000
+
+/// Stack space reserved below the TLB/vector area for the Rust slow-path
+/// helper: the helper is called with SP still pointing at `CpuState`, so it
+/// switches to this stack for the call.
+pub const HELPER_STACK: usize = 0x20000; // 128 KiB
 
 pub const POISON_TAG: u64 = 0xFFFF_FFFF_FFFF_F000;
 
@@ -128,12 +133,16 @@ unsafe impl Send for ThreadContext {}
 
 impl ThreadContext {
     pub fn new() -> ThreadContext {
-        let size = STATE_OFF + std::mem::size_of::<CpuState>();
+        let size = HELPER_STACK + STATE_OFF + std::mem::size_of::<CpuState>();
         let layout = Layout::from_size_align(size, 1 << 16).expect("valid layout");
         // SAFETY: `size` is non-zero (it includes STATE_OFF) and the layout
         // is valid; a null return is handled by the `expect` below.
         let p = unsafe { alloc_zeroed(layout) };
         let raw = NonNull::new(p).expect("out of memory for a thread context");
+        // SAFETY: `raw + HELPER_STACK` is inside the allocation (by
+        // HELPER_STACK bytes) and keeps the 64 KiB alignment.
+        let raw = NonNull::new(unsafe { raw.as_ptr().add(HELPER_STACK) })
+            .expect("raw plus HELPER_STACK is non-null");
         let mut ctx = ThreadContext { raw, layout };
         // SAFETY: `raw` is a fresh allocation of `size` bytes, and `state()`
         // lies inside it, 16-byte aligned.
@@ -212,8 +221,9 @@ impl Default for ThreadContext {
 
 impl Drop for ThreadContext {
     fn drop(&mut self) {
-        // SAFETY: `raw` came from `alloc_zeroed` with exactly `self.layout`.
-        unsafe { dealloc(self.raw.as_ptr(), self.layout) }
+        // SAFETY: `raw` is the `alloc_zeroed` pointer plus HELPER_STACK, so
+        // subtracting it recovers the original pointer for `self.layout`.
+        unsafe { dealloc(self.raw.as_ptr().sub(HELPER_STACK), self.layout) }
     }
 }
 

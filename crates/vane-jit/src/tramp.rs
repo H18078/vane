@@ -248,12 +248,25 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         at = emit_vec_base(&mut c, at, 16);
         at = emit_save_vecs(&mut c, at);
-        c.put(at, add_imm(0, 31, 0)); // mov x0, sp
+        c.put(at, add_imm(0, 31, 0)); // mov x0, sp (state pointer)
         at += 4;
         c.put(at, ldr_x(1, 31, off::SLOW_RESUME as u32));
         at += 4;
+        // Switch to the helper stack below the vector save area: the Rust
+        // helper must not run with SP on the CpuState. X29 is callee-saved,
+        // so it carries the state pointer across the call.
+        c.put(at, add_imm(29, 31, 0)); // mov x29, sp
+        at += 4;
+        c.put(at, movz(16, VEC_DELTA & 0xFFFF, 0));
+        at += 4;
+        c.put(at, movk(16, VEC_DELTA >> 16, 16));
+        at += 4;
+        c.put(at, sub_ext(31, 31, 16, 3, 0)); // sub sp, sp, x16
+        at += 4;
         let bl_pc = at;
         c.put(at, bl(OFF_HELPER_TRAMP as i64 - bl_pc as i64));
+        at += 4;
+        c.put(at, add_imm(31, 29, 0)); // mov sp, x29 (back to the state)
         at += 4;
         let cbnz_at = at;
         at += 4;

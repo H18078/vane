@@ -174,6 +174,7 @@ fn emulate(
             v,
             bytes,
             signed,
+            dest32,
         } => {
             if matches!(info.access, Access::Atomic) {
                 return Err(addr);
@@ -186,7 +187,11 @@ fn emulate(
                     if v {
                         vec_write(st, rt, &buf[..n]);
                     } else if rt != 31 {
-                        st.x[rt as usize] = extend(&buf[..n], signed);
+                        let mut val = extend(&buf[..n], signed);
+                        if dest32 {
+                            val &= 0xFFFF_FFFF; // W destination writes 32 bits
+                        }
+                        st.x[rt as usize] = val;
                     }
                 }
                 Access::Store => {
