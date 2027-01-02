@@ -304,6 +304,7 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
     }
 
     // copy into the region through the writable alias
+    region.begin_write();
     // SAFETY: the size check above guarantees `write()` is valid for at
     // least OFF_BLOCKS bytes, the region base is page aligned, and
     // `c.words` is exactly OFF_BLOCKS/4 words long, so every store is in
@@ -314,6 +315,7 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
             dst.add(i).write_unaligned(*w);
         }
     }
+    region.end_write();
     vane_host::flush_icache(region.exec(), OFF_BLOCKS);
     Ok(())
 }
@@ -342,6 +344,7 @@ mod tests {
         v.push(str_x(16, 31, off::REASON as u32));
         let b_at = OFF_BLOCKS + v.len() * 4;
         v.push(b(OFF_EPILOGUE as i64 - b_at as i64));
+        r.begin_write();
         // SAFETY: the hand-written block goes at OFF_BLOCKS, well inside the
         // 1 MiB region, through its writable alias; `v` is far shorter than
         // the space left.
@@ -351,6 +354,7 @@ mod tests {
                 base.add(i).write_unaligned(*w);
             }
         }
+        r.end_write();
         vane_host::flush_icache(r.exec(), OFF_BLOCKS + 64);
         let mut ctx = crate::state::ThreadContext::new();
         {

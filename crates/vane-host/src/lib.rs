@@ -447,6 +447,13 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
 
 // ---------------------------------------------------------------- memory
 
+#[cfg(target_vendor = "apple")]
+extern "C" {
+    /// Toggles W^X on MAP_JIT memory: 1 = executable (writes fault),
+    /// 0 = writable (execution faults). Provided by libSystem.
+    fn pthread_jit_write_protect_np(enabled: libc::c_int);
+}
+
 /// Guest memory: a `PROT_NONE` reservation, committed a page at a time.
 pub struct Reservation {
     base: *mut u8,
@@ -597,6 +604,29 @@ impl JitRegion {
     pub fn size(&self) -> usize {
         self.size
     }
+
+    /// Call before writing code into the region. On hosts whose JIT memory
+    /// toggles between writable and executable (Apple), this switches the
+    /// region to writable; elsewhere it is a no-op (the write alias is
+    /// always writable).
+    pub fn begin_write(&self) {
+        #[cfg(target_vendor = "apple")]
+        {
+            // SAFETY: pthread_jit_write_protect_np is a libSystem function
+            // taking an int; it affects only this thread's MAP_JIT regions.
+            unsafe { pthread_jit_write_protect_np(0) };
+        }
+    }
+
+    /// Call after writing and flushing code, before it runs: switches the
+    /// region back to executable on Apple hosts; a no-op elsewhere.
+    pub fn end_write(&self) {
+        #[cfg(target_vendor = "apple")]
+        {
+            // SAFETY: same as `begin_write`; 1 restores execute permission.
+            unsafe { pthread_jit_write_protect_np(1) };
+        }
+    }
 }
 
 /// Allocate executable memory the host allows. On iOS the app must pass the
@@ -682,16 +712,17 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
     }
     #[cfg(target_vendor = "apple")]
     {
-        // Non-hardened processes may map RWX; hardened ones need the app to
-        // pass a region prepared by a debugger (crate's convention on iOS).
-        // SAFETY: anonymous private RWX mapping of `size` bytes at a
+        // MAP_JIT memory: writable or executable per thread, switched with
+        // `begin_write`/`end_write`. Hardened iOS processes cannot map it
+        // here; they pass a debugger-prepared region via `from_raw` instead.
+        // SAFETY: anonymous private RWX+MAP_JIT mapping of `size` bytes at a
         // host-chosen address; MAP_FAILED is checked.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
                 size,
                 libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_JIT,
                 -1,
                 0,
             )

@@ -27,3 +27,11 @@ jobs:
       - run: CC=musl-gcc tests/run-guest-tests.sh ./target/debug/vane-run
       - run: CC=musl-gcc tests/run-c-smoke.sh
       - run: tests/busybox.sh ./target/debug/vane-run
+
+  test-darwin-arm64:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+      - run: cargo build --workspace

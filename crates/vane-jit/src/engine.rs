@@ -256,6 +256,7 @@ impl Engine {
                     // SAFETY: `off` is below the region size and `exec` is
                     // the executable base of the same mapping.
                     let entry = unsafe { self.region.exec().add(off) } as u64;
+                    self.region.begin_write();
                     // SAFETY: `translate` guarantees `off + total <= size`,
                     // and the write alias maps the same bytes as `exec`.
                     unsafe {
@@ -277,6 +278,7 @@ impl Engine {
                             (desc_base.add(i * 32) as *mut SiteDesc).write_unaligned(d);
                         }
                     }
+                    self.region.end_write();
                     // SAFETY: `off` is inside the region, see above.
                     flush_icache(unsafe { self.region.exec().add(off) }, out.total);
                     self.bump = off + out.total;
