@@ -48,6 +48,7 @@ block exits, self-modifying code, translation speed) are attacked directly.
     tests/guest/           static guest test programs (native vs vane)
     tests/run-guest-tests.sh
     tests/run-c-smoke.sh
+    tests/busybox.sh
     docs/                 design, plan, decisions, provenance
 
 ## Building and testing

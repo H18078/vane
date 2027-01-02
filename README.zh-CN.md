@@ -41,6 +41,7 @@ vane 沿用 [crate](https://github.com/oneamendez/crate) 的架构路线
     tests/guest/          静态客机测试程序（原生 vs vane 对比）
     tests/run-guest-tests.sh
     tests/run-c-smoke.sh
+    tests/busybox.sh
     docs/                 设计、计划、决定、来源说明
 
 ## 构建与测试

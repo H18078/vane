@@ -299,6 +299,73 @@ pub fn rename(from: &[u8], to: &[u8]) -> Result<(), Errno> {
     std::fs::rename(path_from_bytes(from), path_from_bytes(to)).map_err(|e| io_errno(&e))
 }
 
+/// Linux `UTIME_NOW` / `UTIME_OMIT` as guests encode them in `tv_nsec`.
+pub const GUEST_UTIME_NOW: i64 = 0x3fff_ffff;
+pub const GUEST_UTIME_OMIT: i64 = 0x3fff_fffe;
+
+#[cfg(target_os = "linux")]
+const HOST_UTIME_NOW: i64 = 0x3fff_ffff;
+#[cfg(target_os = "linux")]
+const HOST_UTIME_OMIT: i64 = 0x3fff_fffe;
+#[cfg(target_vendor = "apple")]
+const HOST_UTIME_NOW: i64 = -1;
+#[cfg(target_vendor = "apple")]
+const HOST_UTIME_OMIT: i64 = -2;
+
+/// Converts a guest `(sec, nsec)` pair to a host `timespec`, mapping the
+/// guest's `UTIME_NOW` / `UTIME_OMIT` markers to the host's constants.
+fn host_ts(sec: i64, nsec: i64) -> libc::timespec {
+    let nsec = if nsec == GUEST_UTIME_NOW {
+        HOST_UTIME_NOW
+    } else if nsec == GUEST_UTIME_OMIT {
+        HOST_UTIME_OMIT
+    } else {
+        nsec
+    };
+    libc::timespec {
+        tv_sec: sec as _,
+        tv_nsec: nsec as _,
+    }
+}
+
+fn cstring_of(bytes: &[u8]) -> Result<std::ffi::CString, Errno> {
+    std::ffi::CString::new(bytes).map_err(|_| libc::EINVAL)
+}
+
+/// `utimensat(AT_FDCWD, path, times)`: sets a host file's times from the
+/// guest's `[atime, mtime]` pairs.
+pub fn set_times(path: &[u8], times: [(i64, i64); 2]) -> Result<(), Errno> {
+    let cpath = cstring_of(path)?;
+    let ts = [
+        host_ts(times[0].0, times[0].1),
+        host_ts(times[1].0, times[1].1),
+    ];
+    // SAFETY: `cpath` is a NUL-terminated path and `ts` is a valid 2-element
+    // `timespec` array for the duration of the call.
+    let r = unsafe { libc::utimensat(libc::AT_FDCWD, cpath.as_ptr(), ts.as_ptr(), 0) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io_errno(&io::Error::last_os_error()))
+    }
+}
+
+/// `futimens(fd, times)`: like `set_times` for an already-open host file.
+pub fn set_times_fd(fd: std::os::unix::io::RawFd, times: [(i64, i64); 2]) -> Result<(), Errno> {
+    let ts = [
+        host_ts(times[0].0, times[0].1),
+        host_ts(times[1].0, times[1].1),
+    ];
+    // SAFETY: `fd` is a live descriptor owned by the caller and `ts` is a
+    // valid 2-element `timespec` array for the duration of the call.
+    let r = unsafe { libc::futimens(fd, ts.as_ptr()) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(io_errno(&io::Error::last_os_error()))
+    }
+}
+
 pub fn readlink(path: &[u8]) -> Result<Vec<u8>, Errno> {
     let p = path_from_bytes(path);
     std::fs::read_link(p)

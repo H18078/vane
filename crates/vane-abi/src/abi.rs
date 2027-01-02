@@ -12,6 +12,10 @@ pub const AT_SYMLINK_NOFOLLOW: i32 = 0x100;
 pub const AT_REMOVEDIR: i32 = 0x200;
 pub const AT_EMPTY_PATH: i32 = 0x1000;
 
+/// `tv_nsec` markers of `utimensat` (Linux encoding, as guests pass them).
+pub const UTIME_NOW: i64 = 0x3fff_ffff;
+pub const UTIME_OMIT: i64 = 0x3fff_fffe;
+
 // Linux errno values (arm64).
 pub const EPERM: i32 = 1;
 pub const ENOENT: i32 = 2;
@@ -86,6 +90,7 @@ pub mod nr {
     pub const NEWFSTATAT: u64 = 79;
     pub const FSTAT: u64 = 80;
     pub const FSYNC: u64 = 82;
+    pub const UTIMENSAT: u64 = 88;
     pub const FDATASYNC: u64 = 83;
     pub const PERSONALITY: u64 = 92;
     pub const EXIT: u64 = 93;

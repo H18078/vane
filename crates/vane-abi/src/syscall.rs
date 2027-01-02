@@ -8,7 +8,7 @@ use crate::abi::*;
 use crate::paths;
 use crate::process::*;
 use std::fs::File;
-use std::os::unix::io::FromRawFd;
+use std::os::unix::io::{AsRawFd, FromRawFd};
 use vane_core::space::AddressSpace;
 use vane_host::OpenFlags;
 use vane_jit::decode::{decode, Kind, SysReg};
@@ -164,6 +164,36 @@ fn dispatch(
             let m =
                 vane_host::stat_bytes(&paths::host_bytes(&host), flags & AT_SYMLINK_NOFOLLOW == 0)?;
             write_guest(space, statbuf, &stat_bytes(&m))?;
+            Ok(0)
+        }
+        UTIMENSAT => {
+            let dirfd = args[0] as i32;
+            let path_ptr = args[1];
+            let times_ptr = args[2];
+            let times: [(i64, i64); 2] = if times_ptr == 0 {
+                [(0, UTIME_NOW), (0, UTIME_NOW)]
+            } else {
+                let mut b = [0u8; 32];
+                read_guest(space, times_ptr, &mut b)?;
+                let mut ts = [(0i64, 0i64); 2];
+                for (i, t) in ts.iter_mut().enumerate() {
+                    let o = i * 16;
+                    t.0 = i64::from_le_bytes(b[o..o + 8].try_into().unwrap());
+                    t.1 = i64::from_le_bytes(b[o + 8..o + 16].try_into().unwrap());
+                }
+                ts
+            };
+            if path_ptr == 0 {
+                // futimens(fd): utimensat(fd, NULL, times).
+                match &env.fd_get(dirfd)?.kind {
+                    FdKind::File(f) => vane_host::set_times_fd(f.as_raw_fd(), times)?,
+                    _ => return Err(EBADF),
+                }
+            } else {
+                let path = read_cstring(space, path_ptr, 4096)?;
+                let (_g, host) = env.resolve(dirfd, &path)?;
+                vane_host::set_times(&paths::host_bytes(&host), times)?;
+            }
             Ok(0)
         }
         OPENAT => {
