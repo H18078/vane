@@ -1,0 +1,28 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/vane-host",
+    "crates/vane-core",
+    "crates/vane-jit",
+    "crates/vane-abi",
+    "crates/vane-ffi",
+    "tools/vane-run",
+    "tools/vane-bench",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.83"
+license = "MPL-2.0"
+repository = "https://github.com/H18078/vane"
+publish = false
+
+[workspace.dependencies]
+libc = "0.2" # MIT OR Apache-2.0
+
+vane-host = { path = "crates/vane-host" }
+vane-core = { path = "crates/vane-core" }
+vane-jit = { path = "crates/vane-jit" }
+vane-abi = { path = "crates/vane-abi" }
+vane-ffi = { path = "crates/vane-ffi" }
