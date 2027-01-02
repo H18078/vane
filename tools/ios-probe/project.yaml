@@ -1,0 +1,11 @@
+name: IdentityProbe
+display_name: Identity Probe
+bundle_id: com.example.identityprobe
+version: "1.0"
+build: "1"
+min_ios: "18.0"
+language: objc
+sources: [identity_probe_ios.c, main.m]
+frameworks: [UIKit, Foundation]
+sign:
+  mode: adhoc
