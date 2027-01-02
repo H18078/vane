@@ -33,5 +33,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - run: cargo test --workspace
       - run: cargo build --workspace
+      - run: tools/xcframework.sh
+      - run: test -d dist/Vane.xcframework

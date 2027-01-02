@@ -245,7 +245,7 @@ with `include/vane.h` and a module map (`import Cvane`).
 
 ## Testing and benchmarks
 
-- **Guest tests**: static musl programs in `tests/guests/`, one per syscall
+- **Guest tests**: static musl programs in `tests/guest/`, one per syscall
   area, a printf+malloc stress, a compute test (integer, FP, memcpy/memmove/
   memset, qsort). `run.sh` builds them, runs each natively on the arm64 Linux
   host to record the expected output, then runs each on `vane-run` and diffs
