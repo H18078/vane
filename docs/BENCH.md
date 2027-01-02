@@ -2,7 +2,12 @@
 
 Numbers recorded with `target/release/vane-bench` (records only; no thresholds).
 
-Host: Alpine Linux aarch64 userland inside iSH on an iPhone/iPad (dev container), 2027-01-02.
+Host: the development container (Alpine Linux aarch64 userland inside iSH on an
+iPhone/iPad), 2027-01-02. **This is not a native Linux environment**: syscalls,
+page protection and timing all go through the iSH compatibility layer, so these
+numbers are only indicative and not comparable to native hardware. A native
+record is printed by the `test-linux-arm64` CI job (`vane-bench` on
+`ubuntu-24.04-arm`).
 
 Each run is a full `Process::new` + `run` (ELF load, stack setup, translation, execution).
 
