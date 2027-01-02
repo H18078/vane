@@ -9,7 +9,9 @@ publish.workspace = true
 
 [dependencies]
 vane-abi.workspace = true
-libc.workspace = true
+vane-host.workspace = true
+vane-jit.workspace = true
 
 [lib]
+name = "vane"
 crate-type = ["staticlib", "rlib"]

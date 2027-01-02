@@ -9,6 +9,5 @@ publish.workspace = true
 
 [dependencies]
 vane-host.workspace = true
-vane-core.workspace = true
 vane-jit.workspace = true
 vane-abi.workspace = true

@@ -23,7 +23,6 @@ name = "vane-bench"
 version = "0.1.0"
 dependencies = [
  "vane-abi",
- "vane-core",
  "vane-host",
  "vane-jit",
 ]
@@ -40,8 +39,9 @@ dependencies = [
 name = "vane-ffi"
 version = "0.1.0"
 dependencies = [
- "libc",
  "vane-abi",
+ "vane-host",
+ "vane-jit",
 ]
 
 [[package]]

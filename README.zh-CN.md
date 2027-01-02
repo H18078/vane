@@ -27,39 +27,62 @@ vane 沿用 [crate](https://github.com/oneamendez/crate) 的架构路线
 
 ## 目录
 
-    include/vane.h      C API（draft v0）
+    include/vane.h        C API（draft v0）
     crates/
-      vane-host         宿主原语与 W^X JIT 内存（Linux、Darwin）
-      vane-core         客机内存：页池、软件页表、VMA、ELF 装载
-      vane-jit          解码器、翻译器、软件 TLB、代码缓存、调度循环
-      vane-abi          Linux arm64 ABI：系统调用、fd 表、rootfs、进程启动
-      vane-ffi          C API 实现（静态库）
+      vane-host           宿主原语与 W^X JIT 内存（Linux、Darwin）
+      vane-core           客机内存：arena、页表、VMA、ELF 装载
+      vane-jit            解码器、翻译器、软件 TLB、代码缓存、调度器
+      vane-abi            Linux arm64 ABI：syscall、fd、rootfs、进程启动
+      vane-ffi            C API 实现（静态库 libvane.a）
     tools/
-      vane-run          命令行运行客机程序
-      vane-bench        基准程序（原生 vs vane）
-      xcframework.sh    构建 Vane.xcframework
-    tests/guests/       静态客机测试程序与 busybox 套件
-    docs/               设计、计划、决定、来源
+      vane-run            命令行运行客机程序
+      vane-bench          为客机运行计时（只记录，不设门槛）
+    examples/c/smoke.c    C API 冒烟程序
+    tests/guest/          静态客机测试程序（原生 vs vane 对比）
+    tests/run-guest-tests.sh
+    tests/run-c-smoke.sh
+    docs/                 设计、计划、决定、来源说明
 
 ## 构建与测试
 
-需要 Rust 1.83 或更新、C 编译器，以及（跑客机测试时）`musl-gcc`/`musl-tools`。
+需要 Rust 1.83 或更高、一个 C 编译器，以及（跑客机测试时）
+`musl-gcc`/`musl-tools`。
 
     cargo build --release
     cargo test
-    tests/guests/run.sh          # 编译客机测试，原生 vs vane 对比
-    tests/guests/busybox.sh      # 静态 busybox applets，原生 vs vane 对比
+    tests/run-guest-tests.sh          # 编译客机程序，原生与 vane 逐字节对比
+    tests/run-c-smoke.sh              # 链接 C API 并跑一个客机程序
 
-跑一个程序：
+运行一个程序：
 
-    target/release/vane-run --root /path/to/rootfs /bin/hello arg1 arg2
+    target/release/vane-run --root /path/to/rootfs /bin/prog arg1 arg2
 
-`--root` 是映射为客机 `/` 的宿主目录。
+`--root` 是作为客机 `/` 的宿主目录。
+`target/release/vane-bench --root /path/to/rootfs --runs 5 /bin/prog`
+输出一行 JSON，含每次运行的最小/中位/平均毫秒数。
 
 ## C API
 
-见上方英文 README 的示例；iOS 上可执行内存通过 `vane_config_set_jit_region`
-由 app 传入（调试器先准备好区域，同 crate 的做法）；Linux 与 macOS 上 vane 自己申请。
+`include/vane.h` 为 draft v0：一次调用把一个客机程序跑到退出。
+
+```c
+#include <vane.h>
+
+vane_options opt = {0};
+opt.struct_size = sizeof opt;
+opt.root = "/path/to/rootfs";
+const char *argv[] = {"/bin/hello", "arg1", 0};
+opt.argv = argv;
+vane_result res;
+if (vane_run(&opt, &res) == VANE_OK)
+    printf("exit %d\n", res.exit_code);
+else
+    printf("error: %s\n", res.error);
+```
+
+在 iOS 上通过 `jit_region` / `jit_region_write` / `jit_region_size` 传入
+可执行内存（由 app 让 debugger 准备区域，沿用 crate 的约定）；Linux 与
+macOS 上把 `jit_region` 留空即可让 vane 自行映射。
 
 ## 许可证
 

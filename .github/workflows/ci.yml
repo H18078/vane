@@ -24,3 +24,4 @@ jobs:
       - run: cargo test --workspace
       - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - run: CC=musl-gcc tests/run-guest-tests.sh ./target/debug/vane-run
+      - run: CC=musl-gcc tests/run-c-smoke.sh

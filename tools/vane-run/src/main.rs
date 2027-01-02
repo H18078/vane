@@ -106,7 +106,9 @@ fn main() {
 /// that missed the slow path), report the faulting address and pc instead of
 /// dying silently. Uses only async-signal-safe calls.
 fn install_segv_reporter() {
-    #[cfg(target_os = "linux")]
+    // The context layout read below is the Linux aarch64 one (and the guest
+    // state sits at SP only on hosts that run translated arm64 code).
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         extern "C" fn handler(_sig: i32, info: *mut libc::siginfo_t, uctx: *mut libc::c_void) {
             // SAFETY: the kernel passes valid pointers to the handler.

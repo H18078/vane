@@ -34,19 +34,21 @@ block exits, self-modifying code, translation speed) are attacked directly.
 
 ## Layout
 
-    include/vane.h      the C API (draft v0)
+    include/vane.h        the C API (draft v0)
     crates/
-      vane-host         host primitives and W^X JIT memory (Linux, Darwin)
-      vane-core         guest memory: arena, page tables, VMAs, ELF loader
-      vane-jit          decoder, translator, software TLB, code cache, dispatcher
-      vane-abi          Linux arm64 ABI: syscalls, fds, rootfs, process startup
-      vane-ffi          the C API implementation (static library)
+      vane-host           host primitives and W^X JIT memory (Linux, Darwin)
+      vane-core           guest memory: arena, page tables, VMAs, ELF loader
+      vane-jit            decoder, translator, software TLB, code cache, dispatcher
+      vane-abi            Linux arm64 ABI: syscalls, fds, rootfs, process startup
+      vane-ffi            the C API implementation (static library, libvane.a)
     tools/
-      vane-run          run a guest program from the command line
-      vane-bench        benchmark guest programs, native and on vane
-      xcframework.sh    build Vane.xcframework
-    tests/guests/       static guest test programs and the busybox suite
-    docs/               design, plan, decisions, provenance
+      vane-run            run a guest program from the command line
+      vane-bench          time guest runs (records numbers only, no thresholds)
+    examples/c/smoke.c    C API smoke test
+    tests/guest/           static guest test programs (native vs vane)
+    tests/run-guest-tests.sh
+    tests/run-c-smoke.sh
+    docs/                 design, plan, decisions, provenance
 
 ## Building and testing
 
@@ -55,33 +57,40 @@ Needs Rust 1.83 or later, a C compiler and (for the guest tests)
 
     cargo build --release
     cargo test
-    tests/guests/run.sh          # builds the guests, runs native vs vane
-    tests/guests/busybox.sh      # static busybox applets, native vs vane
+    tests/run-guest-tests.sh          # builds the guests, runs native vs vane
+    tests/run-c-smoke.sh              # links the C API and runs a guest
 
 To run one program:
 
-    target/release/vane-run --root /path/to/rootfs /bin/hello arg1 arg2
+    target/release/vane-run --root /path/to/rootfs /bin/prog arg1 arg2
 
 `--root` is the host directory that becomes the guest's `/`.
+`target/release/vane-bench --root /path/to/rootfs --runs 5 /bin/prog`
+prints a JSON line with min/median/mean milliseconds per run.
 
 ## The C API
+
+`include/vane.h` is draft v0: one call runs one guest program to exit.
 
 ```c
 #include <vane.h>
 
-vane_config *cfg = vane_config_new();
-vane_config_set_root(cfg, "/path/to/rootfs");
-vane_config_set_program(cfg, "/bin/hello");
-vane_process *p = vane_process_new(cfg);
-vane_process_run(p);              /* runs to exit on this thread */
-printf("exit %d\n", vane_process_exit_code(p));
-vane_process_free(p);
-vane_config_free(cfg);
+vane_options opt = {0};
+opt.struct_size = sizeof opt;
+opt.root = "/path/to/rootfs";
+const char *argv[] = {"/bin/hello", "arg1", 0};
+opt.argv = argv;
+vane_result res;
+if (vane_run(&opt, &res) == VANE_OK)
+    printf("exit %d\n", res.exit_code);
+else
+    printf("error: %s\n", res.error);
 ```
 
-On iOS, executable memory is passed in with `vane_config_set_jit_region`
-(the app has a debugger prepare the region, as crate's apps do). On Linux and
-macOS vane maps its own.
+On iOS, executable memory is passed in through `jit_region` /
+`jit_region_write` / `jit_region_size` (the app has a debugger prepare the
+region, following crate's convention). On Linux and macOS, leaving
+`jit_region` NULL lets vane map its own.
 
 ## License
 
