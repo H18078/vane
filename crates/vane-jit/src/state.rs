@@ -1,0 +1,201 @@
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+
+//! `CpuState`: the guest CPU's registers as translated code sees them, and
+//! the thread context that holds the state above its two software TLB tables.
+
+use std::alloc::{alloc_zeroed, dealloc, Layout};
+use std::ptr::NonNull;
+
+/// Entries in each software TLB table (load and store).
+pub const TLB_ENTRIES: usize = 2048;
+pub const TLB_BITS: u32 = 11;
+pub const TLB_ENTRY: usize = 16;
+pub const TLB_TABLE: usize = TLB_ENTRIES * TLB_ENTRY; // 32 KiB
+
+/// The vector save area ends where the store TLB begins, 512 bytes below it.
+pub const VEC_SAVE: usize = 2 * TLB_TABLE + 512;
+/// Offset of `CpuState` (and host SP while running guest code) from the base
+/// of a `ThreadContext` allocation.
+pub const STATE_OFF: usize = 2 * TLB_TABLE + 4096; // 0x11000
+
+pub const POISON_TAG: u64 = 0xFFFF_FFFF_FFFF_F000;
+
+/// Offset of every `CpuState` field, from the state base (which is SP while
+/// guest code runs).
+pub mod off {
+    pub const POISON: usize = 0x00;
+    pub const X0: usize = 0x10;
+    pub const XSP_INDEX: usize = 31; // x30 is at X0 + 30*8 = 0x100
+    pub const SP: usize = 0x108;
+    pub const PC: usize = 0x110;
+    pub const TLS: usize = 0x118;
+    pub const NZCV: usize = 0x120;
+    pub const REASON: usize = 0x128;
+    pub const HOST_SP: usize = 0x130;
+    pub const EXTRA: usize = 0x138;
+    pub const EXTRA2: usize = 0x140;
+    pub const SLOW_RESUME: usize = 0x148;
+    pub const HOST_CTX: usize = 0x150;
+    pub const BORROW: usize = 0x158; // four slots of 8 bytes
+    #[inline]
+    pub const fn x(i: usize) -> usize {
+        X0 + i * 8
+    }
+}
+
+pub const EXIT_BRANCH: u64 = 1;
+pub const EXIT_SYSCALL: u64 = 2;
+pub const EXIT_SYSTEM: u64 = 3;
+pub const EXIT_FAULT: u64 = 4;
+pub const EXIT_UNSUPPORTED: u64 = 5;
+
+#[repr(C)]
+#[derive(Clone)]
+pub struct CpuState {
+    /// Slot 0 of the load TLB is this state's first 16 bytes: an entry whose
+    /// tag no guest page can equal, so index 0 always misses.
+    pub poison: [u64; 2],
+    pub x: [u64; 31],
+    pub sp: u64,
+    pub pc: u64,
+    pub tls: u64,
+    pub nzcv: u64,
+    pub exit_reason: u64,
+    pub host_sp: u64,
+    pub exit_extra: u64,
+    pub exit_extra2: u64,
+    pub slow_resume: u64,
+    pub host_ctx: u64,
+    pub borrow: [u64; 4],
+    pub reserved: [u64; 9],
+}
+
+// The JIT's emitted code depends on these offsets.
+const _: () = assert!(std::mem::offset_of!(CpuState, x) == off::X0);
+const _: () = assert!(std::mem::offset_of!(CpuState, sp) == off::SP);
+const _: () = assert!(std::mem::offset_of!(CpuState, pc) == off::PC);
+const _: () = assert!(std::mem::offset_of!(CpuState, tls) == off::TLS);
+const _: () = assert!(std::mem::offset_of!(CpuState, nzcv) == off::NZCV);
+const _: () = assert!(std::mem::offset_of!(CpuState, exit_reason) == off::REASON);
+const _: () = assert!(std::mem::offset_of!(CpuState, host_sp) == off::HOST_SP);
+const _: () = assert!(std::mem::offset_of!(CpuState, exit_extra) == off::EXTRA);
+const _: () = assert!(std::mem::offset_of!(CpuState, exit_extra2) == off::EXTRA2);
+const _: () = assert!(std::mem::offset_of!(CpuState, slow_resume) == off::SLOW_RESUME);
+const _: () = assert!(std::mem::offset_of!(CpuState, host_ctx) == off::HOST_CTX);
+const _: () = assert!(std::mem::offset_of!(CpuState, borrow) == off::BORROW);
+const _: () = assert!(std::mem::size_of::<CpuState>() <= 0x1F8);
+
+impl CpuState {
+    pub fn new() -> CpuState {
+        CpuState {
+            poison: [POISON_TAG, 0],
+            x: [0; 31],
+            sp: 0,
+            pc: 0,
+            tls: 0,
+            nzcv: 0,
+            exit_reason: 0,
+            host_sp: 0,
+            exit_extra: 0,
+            exit_extra2: 0,
+            slow_resume: 0,
+            host_ctx: 0,
+            borrow: [0; 4],
+            reserved: [0; 9],
+        }
+    }
+}
+
+/// One per host thread that runs guest code: the two TLB tables, the vector
+/// save area, and the `CpuState` that SP points into.
+pub struct ThreadContext {
+    raw: NonNull<u8>,
+    layout: Layout,
+}
+
+unsafe impl Send for ThreadContext {}
+
+impl ThreadContext {
+    pub fn new() -> ThreadContext {
+        let size = STATE_OFF + std::mem::size_of::<CpuState>();
+        let layout = Layout::from_size_align(size, 1 << 16).expect("valid layout");
+        let p = unsafe { alloc_zeroed(layout) };
+        let raw = NonNull::new(p).expect("out of memory for a thread context");
+        let mut ctx = ThreadContext { raw, layout };
+        unsafe {
+            // The state starts as a valid CpuState (poison entry included).
+            std::ptr::write(ctx.state(), CpuState::new());
+        }
+        ctx.tlb_flush();
+        ctx
+    }
+
+    /// The guest state; its address is the SP translated code runs on.
+    pub fn state(&self) -> *mut CpuState {
+        unsafe { self.raw.as_ptr().add(STATE_OFF) as *mut CpuState }
+    }
+
+    pub unsafe fn state_ref(&self) -> &CpuState {
+        &*self.state()
+    }
+
+    pub unsafe fn state_mut(&mut self) -> &mut CpuState {
+        &mut *self.state()
+    }
+
+    /// The vector save area (512 bytes, 16-byte aligned).
+    pub fn vec_save(&self) -> *mut u8 {
+        unsafe { self.raw.as_ptr().add(STATE_OFF - 2 * TLB_TABLE - 512) }
+    }
+
+    /// Make every TLB slot miss.
+    pub fn tlb_flush(&mut self) {
+        unsafe {
+            let base = self.raw.as_ptr();
+            let table = base.add(STATE_OFF - 2 * TLB_TABLE);
+            for i in 0..(2 * TLB_ENTRIES) {
+                let ent = table.add(i * TLB_ENTRY) as *mut u64;
+                *ent = POISON_TAG;
+                *ent.add(1) = 0;
+            }
+            // The poison slot at SP (load TLB slot 0) too.
+            let st = self.state();
+            (*st).poison = [POISON_TAG, 0];
+        }
+    }
+}
+
+impl Drop for ThreadContext {
+    fn drop(&mut self) {
+        unsafe { dealloc(self.raw.as_ptr(), self.layout) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_and_flush() {
+        let mut c = ThreadContext::new();
+        let sp = c.state() as usize;
+        assert_eq!(sp % 16, 0);
+        // Fill a TLB slot via the state layout math the JIT will emit.
+        unsafe {
+            let st = c.state();
+            assert_eq!((*st).poison[0], POISON_TAG);
+            // Pretend to fill load slot 5 and store slot 5, then flush.
+            let slot = (st as *mut u8).sub(16 * 5) as *mut u64;
+            *slot = 0x1234_0000;
+            *slot.add(1) = 7;
+            let sslot = (st as *mut u8).sub(16 * (5 + TLB_ENTRIES)) as *mut u64;
+            *sslot = 0x1234_0000;
+            c.tlb_flush();
+            assert_eq!(*slot, POISON_TAG);
+            assert_eq!(*sslot, POISON_TAG);
+        }
+        assert_eq!(c.vec_save() as usize + 512, sp - 2 * TLB_TABLE);
+    }
+}
