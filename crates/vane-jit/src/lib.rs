@@ -13,5 +13,5 @@ pub mod state;
 pub mod tramp;
 pub mod translate;
 
-pub use engine::{Engine, Flow, Hooks, RunResult, SyscallOut};
+pub use engine::{Engine, Flow, Hooks, RunResult, SyscallOut, TlbAction};
 pub use state::CpuState;

@@ -24,7 +24,9 @@ struct Code {
 
 impl Code {
     fn new() -> Code {
-        Code { words: vec![0; OFF_BLOCKS / 4] }
+        Code {
+            words: vec![0; OFF_BLOCKS / 4],
+        }
     }
 
     fn at(&self, byte_off: usize) -> usize {
@@ -151,7 +153,12 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
             c.put(at, stp_x(a, b, 31, off as i32));
             at += 4;
         }
-        let fsave = [(8u32, 9u32, 96u32), (10, 11, 112), (12, 13, 128), (14, 15, 144)];
+        let fsave = [
+            (8u32, 9u32, 96u32),
+            (10, 11, 112),
+            (12, 13, 128),
+            (14, 15, 144),
+        ];
         for (a, b, off) in fsave {
             c.put(at, stp_d(a, b, 31, off as i32));
             at += 4;
@@ -192,12 +199,24 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
         at += 4;
         c.put(at, add_imm(31, 16, 0)); // mov sp, x16
         at += 4;
-        let restore = [(19u32, 20u32, 0i32), (21, 22, 16), (23, 24, 32), (25, 26, 48), (27, 28, 64), (29, 30, 80)];
+        let restore = [
+            (19u32, 20u32, 0i32),
+            (21, 22, 16),
+            (23, 24, 32),
+            (25, 26, 48),
+            (27, 28, 64),
+            (29, 30, 80),
+        ];
         for (a, b, off) in restore {
             c.put(at, ldp_x(a, b, 31, off));
             at += 4;
         }
-        let frestore = [(8u32, 9u32, 96i32), (10, 11, 112), (12, 13, 128), (14, 15, 144)];
+        let frestore = [
+            (8u32, 9u32, 96i32),
+            (10, 11, 112),
+            (12, 13, 128),
+            (14, 15, 144),
+        ];
         for (a, b, off) in frestore {
             c.put(at, ldp_d(a, b, 31, off));
             at += 4;
@@ -285,7 +304,14 @@ mod tests {
     fn region() -> (JitRegion, Layout) {
         let l = Layout::from_size_align(1 << 20, 4096).unwrap();
         let p = unsafe { alloc_zeroed(l) };
-        (JitRegion { exec: p, write: p, size: 1 << 20 }, l)
+        (
+            JitRegion {
+                exec: p,
+                write: p,
+                size: 1 << 20,
+            },
+            l,
+        )
     }
 
     #[test]
@@ -316,7 +342,8 @@ mod tests {
             st.x[3] = 0xAAAA;
             st.sp = 0xDEAD_BEEF;
             st.nzcv = 0x6000_0000;
-            let enter: extern "C" fn(*mut CpuState, u64) -> u64 = unsafe { std::mem::transmute(r.exec.add(OFF_TRAMPOLINE)) };
+            let enter: extern "C" fn(*mut CpuState, u64) -> u64 =
+                unsafe { std::mem::transmute(r.exec.add(OFF_TRAMPOLINE)) };
             let reason = enter(st as *mut CpuState, r.exec as u64 + OFF_BLOCKS as u64);
             assert_eq!(reason, 1);
             assert_eq!(st.pc, 0x1234);

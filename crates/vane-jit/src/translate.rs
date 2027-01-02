@@ -7,7 +7,7 @@
 
 use crate::decode::*;
 use crate::enc::*;
-use crate::state::{off, EXIT_BRANCH, EXIT_SYSTEM, EXIT_SYSCALL};
+use crate::state::{off, EXIT_BRANCH, EXIT_SYSCALL, EXIT_SYSTEM};
 use crate::tramp::{OFF_EPILOGUE, OFF_SLOW};
 use vane_core::space::{AddressSpace, Fault};
 
@@ -361,7 +361,9 @@ impl<'a> Tr<'a> {
                     mark(rt, &mut named);
                 }
             }
-            MKind::Raw { rt, rt2, pair, v, .. } => {
+            MKind::Raw {
+                rt, rt2, pair, v, ..
+            } => {
                 if !v {
                     mark(rt, &mut named);
                     if pair {
@@ -437,7 +439,13 @@ impl<'a> Tr<'a> {
                     rm as u32
                 };
                 let s = self.take_scratch();
-                self.emit(add_ext(s as u32, base_reg as u32, rm_actual, option as u32, shift as u32));
+                self.emit(add_ext(
+                    s as u32,
+                    base_reg as u32,
+                    rm_actual,
+                    option as u32,
+                    shift as u32,
+                ));
                 a_reg = s;
             }
             AMode::Literal(off) => {
@@ -486,7 +494,12 @@ impl<'a> Tr<'a> {
 
         // ---- the access
         match info.kind {
-            MKind::Single { rt, v, bytes, signed } => {
+            MKind::Single {
+                rt,
+                v,
+                bytes,
+                signed,
+            } => {
                 let (sz, opc, vbit) = single_params(bytes, signed, info.access == Access::Load, v);
                 let rt_actual: u32 = if v {
                     rt as u32
@@ -495,7 +508,14 @@ impl<'a> Tr<'a> {
                 } else {
                     rt as u32
                 };
-                self.emit(ldst_reg(sz, opc, vbit, rt_actual, a_reg as u32, delta as u32));
+                self.emit(ldst_reg(
+                    sz,
+                    opc,
+                    vbit,
+                    rt_actual,
+                    a_reg as u32,
+                    delta as u32,
+                ));
             }
             MKind::Raw { pair, v, .. } => {
                 // Host address in `tag` (dead after the compare).
@@ -560,7 +580,14 @@ impl<'a> Tr<'a> {
         }
         self.end_insn();
 
-        self.sites.push(SiteRec { insn: w, guest_pc: self.pc, retry_idx, done_idx, branch_idx, branch_reg });
+        self.sites.push(SiteRec {
+            insn: w,
+            guest_pc: self.pc,
+            retry_idx,
+            done_idx,
+            branch_idx,
+            branch_reg,
+        });
     }
 
     // ------------------------------------------------------------ finish
@@ -593,7 +620,13 @@ impl<'a> Tr<'a> {
             cold.push(add_imm(1, 1, (desc & 0xFFF) as u32));
             cold.push(b(OFF_SLOW as i64 - (stub_off + 8)));
         }
-        Ok(BlockOut { fast: self.fast, cold, sites: self.sites, total, desc_off })
+        Ok(BlockOut {
+            fast: self.fast,
+            cold,
+            sites: self.sites,
+            total,
+            desc_off,
+        })
     }
 }
 
@@ -645,7 +678,12 @@ pub fn single_params(bytes: u8, signed: bool, load: bool, v: bool) -> (u32, u32,
     }
 }
 
-pub fn translate(space: &mut AddressSpace, guest_pc: u64, region_off: usize, region_size: usize) -> Result<BlockOut, TransErr> {
+pub fn translate(
+    space: &mut AddressSpace,
+    guest_pc: u64,
+    region_off: usize,
+    region_size: usize,
+) -> Result<BlockOut, TransErr> {
     let mut tr = Tr::new(space, guest_pc);
     let page = guest_pc >> 12;
     let mut insns = 0u32;
@@ -696,7 +734,12 @@ pub fn translate(space: &mut AddressSpace, guest_pc: u64, region_off: usize, reg
                 tr.emit_exit(EXIT_BRANCH, tr.pc.wrapping_add(4));
                 terminal = true;
             }
-            Kind::Cbz { off, rt, is64, nonzero } => {
+            Kind::Cbz {
+                off,
+                rt,
+                is64,
+                nonzero,
+            } => {
                 let rt_actual = if rt == 18 {
                     tr.emit(ldr_x(16, 31, off::x(18) as u32));
                     16
@@ -711,11 +754,20 @@ pub fn translate(space: &mut AddressSpace, guest_pc: u64, region_off: usize, reg
                 let taken = tr.pc.wrapping_add(off as u64);
                 tr.emit_exit(EXIT_BRANCH, tr.pc.wrapping_add(4));
                 let rel = ((tr.fast.len() - br) * 4) as i64;
-                tr.fast[br] = if nonzero { cbnz(is64, rt_actual, rel) } else { cbz(is64, rt_actual, rel) };
+                tr.fast[br] = if nonzero {
+                    cbnz(is64, rt_actual, rel)
+                } else {
+                    cbz(is64, rt_actual, rel)
+                };
                 tr.emit_exit(EXIT_BRANCH, taken);
                 terminal = true;
             }
-            Kind::Tbz { off, rt, bit, nonzero } => {
+            Kind::Tbz {
+                off,
+                rt,
+                bit,
+                nonzero,
+            } => {
                 let rt_actual = if rt == 18 {
                     tr.emit(ldr_x(16, 31, off::x(18) as u32));
                     16
@@ -730,7 +782,11 @@ pub fn translate(space: &mut AddressSpace, guest_pc: u64, region_off: usize, reg
                 let taken = tr.pc.wrapping_add(off as u64);
                 tr.emit_exit(EXIT_BRANCH, tr.pc.wrapping_add(4));
                 let rel = ((tr.fast.len() - br) * 4) as i64;
-                tr.fast[br] = if nonzero { tbnz(rt_actual, bit as u32, rel) } else { tbz(rt_actual, bit as u32, rel) };
+                tr.fast[br] = if nonzero {
+                    tbnz(rt_actual, bit as u32, rel)
+                } else {
+                    tbz(rt_actual, bit as u32, rel)
+                };
                 tr.emit_exit(EXIT_BRANCH, taken);
                 terminal = true;
             }

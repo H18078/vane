@@ -25,17 +25,36 @@ pub enum SyscallOut {
     Flow(Flow),
 }
 
+/// A change to the guest's address space made by a syscall; the dispatcher
+/// applies it before the next block runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TlbAction {
+    None,
+    FlushAll,
+    InvalidatePage(u64),
+}
+
 /// What the ABI layer provides to the dispatcher.
 pub trait Hooks {
-    fn syscall(&mut self, cpu: &mut CpuState, nr: u64, args: [u64; 6]) -> SyscallOut;
+    fn syscall(
+        &mut self,
+        cpu: &mut CpuState,
+        space: &mut AddressSpace,
+        nr: u64,
+        args: [u64; 6],
+    ) -> SyscallOut;
     /// Emulate one instruction the translator exited on (system registers,
     /// cache maintenance, BRK). `pc` is the instruction's address.
-    fn system(&mut self, cpu: &mut CpuState, insn: u32, pc: u64) -> Flow;
+    fn system(&mut self, cpu: &mut CpuState, space: &mut AddressSpace, insn: u32, pc: u64) -> Flow;
     /// A guest memory fault that reached the dispatcher.
     fn fault(&mut self, cpu: &CpuState) -> Flow;
     /// An instruction the translator does not know.
-    fn unsupported(&mut self, _cpu: &CpuState, pc: u64, insn: u32) -> Flow {
-        Flow::Error(format!("unsupported instruction {:#010x} at pc {:#x}", insn, pc))
+    fn unsupported(&mut self, _cpu: &CpuState, _pc: u64, insn: u32) -> Flow {
+        Flow::Error(format!("unsupported instruction {:#010x}", insn))
+    }
+    /// A TLB / translation change requested by the last syscall.
+    fn take_tlb_action(&mut self) -> TlbAction {
+        TlbAction::None
     }
 }
 
@@ -151,42 +170,65 @@ impl Engine {
                 Err(TransErr::RegionFull) => return RunResult::Error("JIT region is full".into()),
             };
             let reason = unsafe { self.enter(entry) };
-            let st = unsafe { self.ctx.state_mut() };
-            match reason {
-                EXIT_BRANCH => pc = st.pc,
-                EXIT_SYSCALL => {
-                    let nr = st.x[8];
-                    let args = [st.x[0], st.x[1], st.x[2], st.x[3], st.x[4], st.x[5]];
-                    match hooks.syscall(st, nr, args) {
-                        SyscallOut::Ret(v) => {
-                            st.x[0] = v as u64;
-                            pc = st.pc;
+            let next_pc;
+            {
+                let st = unsafe { self.ctx.state_mut() };
+                match reason {
+                    EXIT_BRANCH => next_pc = st.pc,
+                    EXIT_SYSCALL => {
+                        let nr = st.x[8];
+                        let args = [st.x[0], st.x[1], st.x[2], st.x[3], st.x[4], st.x[5]];
+                        match hooks.syscall(st, space, nr, args) {
+                            SyscallOut::Ret(v) => {
+                                st.x[0] = v as u64;
+                                next_pc = st.pc;
+                            }
+                            SyscallOut::Flow(f) => match flow_result(f) {
+                                Some(r) => return r,
+                                None => next_pc = st.pc,
+                            },
                         }
-                        SyscallOut::Flow(f) => match flow_result(f) {
-                            Some(r) => return r,
-                            None => pc = st.pc,
-                        },
                     }
-                }
-                EXIT_SYSTEM => {
-                    let insn = st.exit_extra as u32;
-                    let p = st.pc;
-                    match hooks.system(st, insn, p) {
-                        Flow::Continue => {
-                            st.pc = p.wrapping_add(4);
-                            pc = st.pc;
+                    EXIT_SYSTEM => {
+                        let insn = st.exit_extra as u32;
+                        let p = st.pc;
+                        match hooks.system(st, space, insn, p) {
+                            Flow::Continue => {
+                                st.pc = p.wrapping_add(4);
+                                next_pc = st.pc;
+                            }
+                            other => {
+                                return flow_result(other).unwrap_or_else(|| {
+                                    RunResult::Error("system handler continued".into())
+                                })
+                            }
                         }
-                        other => return flow_result(other).unwrap_or_else(|| RunResult::Error("system handler continued".into())),
                     }
+                    EXIT_FAULT => {
+                        let flow = hooks.fault(st);
+                        return flow_result(flow)
+                            .unwrap_or_else(|| RunResult::Error("fault handler continued".into()));
+                    }
+                    EXIT_UNSUPPORTED => {
+                        return RunResult::Error(format!(
+                            "unsupported instruction at {:#x}",
+                            st.pc
+                        ));
+                    }
+                    other => return RunResult::Error(format!("bad exit reason {}", other)),
                 }
-                EXIT_FAULT => {
-                    let flow = hooks.fault(st);
-                    return flow_result(flow).unwrap_or_else(|| RunResult::Error("fault handler continued".into()));
-                }
-                EXIT_UNSUPPORTED => {
-                    return RunResult::Error(format!("unsupported instruction at {:#x}", st.pc));
-                }
-                other => return RunResult::Error(format!("bad exit reason {}", other)),
+            }
+            self.apply_tlb_action(hooks);
+            pc = next_pc;
+        }
+    }
+
+    fn apply_tlb_action(&mut self, hooks: &mut dyn Hooks) {
+        loop {
+            match hooks.take_tlb_action() {
+                TlbAction::None => break,
+                TlbAction::FlushAll => self.flush_translations(),
+                TlbAction::InvalidatePage(a) => self.invalidate_page(a),
             }
         }
     }

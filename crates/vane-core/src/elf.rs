@@ -116,7 +116,13 @@ fn read_ehdr(image: &[u8]) -> Result<Ehdr, ElfError> {
     if end > image.len() as u64 {
         return Err(ElfError::Truncated);
     }
-    Ok(Ehdr { e_type, e_entry, e_phoff, e_phentsize, e_phnum })
+    Ok(Ehdr {
+        e_type,
+        e_entry,
+        e_phoff,
+        e_phentsize,
+        e_phnum,
+    })
 }
 
 fn read_phdr(image: &[u8], eh: &Ehdr, idx: u16) -> Result<Phdr, ElfError> {
@@ -150,15 +156,22 @@ pub fn load_elf(space: &mut AddressSpace, image: &[u8]) -> Result<ElfInfo, ElfEr
                 if p.p_align > 1 && (p.p_vaddr % PAGE_SIZE) != (p.p_offset % PAGE_SIZE) {
                     return Err(ElfError::Unsupported("segment not page-congruent"));
                 }
-                let end = p.p_vaddr.checked_add(p.p_memsz).ok_or(ElfError::Truncated)?;
+                let end = p
+                    .p_vaddr
+                    .checked_add(p.p_memsz)
+                    .ok_or(ElfError::Truncated)?;
                 if end > crate::space::VA_LIMIT {
-                    return Err(ElfError::Unsupported("segment outside the guest address space"));
+                    return Err(ElfError::Unsupported(
+                        "segment outside the guest address space",
+                    ));
                 }
                 loads.push(p);
             }
             PT_DYNAMIC => has_dynamic = true,
             PT_INTERP => {
-                return Err(ElfError::Unsupported("dynamic ELF (PT_INTERP is not supported yet)"));
+                return Err(ElfError::Unsupported(
+                    "dynamic ELF (PT_INTERP is not supported yet)",
+                ));
             }
             PT_PHDR => phdr_vaddr = Some(p.p_vaddr),
             _ => {}
@@ -190,7 +203,9 @@ pub fn load_elf(space: &mut AddressSpace, image: &[u8]) -> Result<ElfInfo, ElfEr
             }
             if p.p_filesz > 0 {
                 let src = &image[p.p_offset as usize..file_end as usize];
-                space.write_bytes(vaddr, src).map_err(|_| ElfError::Io(libc::EFAULT))?;
+                space
+                    .write_bytes(vaddr, src)
+                    .map_err(|_| ElfError::Io(libc::EFAULT))?;
             }
         }
         max_end = max_end.max(vaddr + p.p_memsz);
@@ -226,7 +241,9 @@ pub fn load_elf(space: &mut AddressSpace, image: &[u8]) -> Result<ElfInfo, ElfEr
             run_end += PAGE_SIZE;
             j += 1;
         }
-        space.protect(run_start, run_end - run_start, run_perms).map_err(ElfError::Io)?;
+        space
+            .protect(run_start, run_end - run_start, run_perms)
+            .map_err(ElfError::Io)?;
         i = j;
     }
 
@@ -321,7 +338,10 @@ mod tests {
         let mut e = tiny_elf();
         e[18..20].copy_from_slice(&62u16.to_le_bytes());
         let mut s = AddressSpace::new(16 * PAGE_SIZE as usize).unwrap();
-        assert!(matches!(load_elf(&mut s, &e), Err(ElfError::Unsupported(_))));
+        assert!(matches!(
+            load_elf(&mut s, &e),
+            Err(ElfError::Unsupported(_))
+        ));
 
         // Same tiny ELF, but ET_DYN with no interp: loaded at PIE_BASE.
         let mut e = tiny_elf();

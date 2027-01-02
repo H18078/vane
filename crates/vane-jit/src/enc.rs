@@ -196,7 +196,13 @@ pub fn ldst_uoff(sz: u32, opc: u32, v: u32, rt: u32, rn: u32, byte_off: u32) -> 
     // SIMD Q forms (v=1, opc 2/3) scale the immediate by 16, not by 1<<sz.
     let unit = if v == 1 && opc >= 2 { 4 } else { sz };
     debug_assert!(byte_off % (1 << unit) == 0);
-    (sz << 30) | (v << 26) | (opc << 22) | 0x3900_0000 | (((byte_off >> unit) & 0xFFF) << 10) | (rn << 5) | rt
+    (sz << 30)
+        | (v << 26)
+        | (opc << 22)
+        | 0x3900_0000
+        | (((byte_off >> unit) & 0xFFF) << 10)
+        | (rn << 5)
+        | rt
 }
 
 /// Load/store register, register offset with X index and LSL #0:
@@ -315,7 +321,11 @@ mod tests {
             (ldp_q_post(0, 1, 16, 32), 0xacc10600),
         ];
         for (got, want) in cases {
-            assert_eq!(got, want, "encoding mismatch: got {:08x}, want {:08x}", got, want);
+            assert_eq!(
+                got, want,
+                "encoding mismatch: got {:08x}, want {:08x}",
+                got, want
+            );
         }
     }
 
@@ -326,7 +336,10 @@ mod tests {
         assert_eq!(v, vec![movz(15, 0x1234, 0)]);
         let mut v = vec![];
         emit_mov64(&mut v, 15, 0x0000_0001_2345_6789);
-        assert_eq!(v, vec![movz(15, 0x6789, 0), movk(15, 0x2345, 16), movk(15, 1, 32)]);
+        assert_eq!(
+            v,
+            vec![movz(15, 0x6789, 0), movk(15, 0x2345, 16), movk(15, 1, 32)]
+        );
         let mut v = vec![];
         emit_mov64(&mut v, 15, 0);
         assert_eq!(v, vec![movz(15, 0, 0)]);

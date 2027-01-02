@@ -22,7 +22,13 @@ pub struct SimpleFields {
 }
 
 impl SimpleFields {
-    pub const NONE: SimpleFields = SimpleFields { fields: [Field { shift: 0, sp: false }; 4], n: 0 };
+    pub const NONE: SimpleFields = SimpleFields {
+        fields: [Field {
+            shift: 0,
+            sp: false,
+        }; 4],
+        n: 0,
+    };
 
     pub fn of(list: &[Field]) -> SimpleFields {
         let mut s = SimpleFields::NONE;
@@ -38,10 +44,22 @@ impl SimpleFields {
     }
 }
 
-const RD: Field = Field { shift: 0, sp: false };
-const RN: Field = Field { shift: 5, sp: false };
-const RM: Field = Field { shift: 16, sp: false };
-const RA: Field = Field { shift: 10, sp: false };
+const RD: Field = Field {
+    shift: 0,
+    sp: false,
+};
+const RN: Field = Field {
+    shift: 5,
+    sp: false,
+};
+const RM: Field = Field {
+    shift: 16,
+    sp: false,
+};
+const RA: Field = Field {
+    shift: 10,
+    sp: false,
+};
 const RN_SP: Field = Field { shift: 5, sp: true };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,10 +106,23 @@ pub enum AMode {
 pub enum MKind {
     /// One register (integer or FP/SIMD, 1..=16 bytes), emitted through the
     /// encoder.
-    Single { rt: u8, v: bool, bytes: u8, signed: bool },
+    Single {
+        rt: u8,
+        v: bool,
+        bytes: u8,
+        signed: bool,
+    },
     /// Emitted as the guest's own instruction with the base register swapped
     /// for the host address: pairs, exclusives, atomics, structured SIMD.
-    Raw { rt: u8, rt2: u8, bytes: u8, pair: bool, signed: bool, v: bool, regs: u8 },
+    Raw {
+        rt: u8,
+        rt2: u8,
+        bytes: u8,
+        pair: bool,
+        signed: bool,
+        v: bool,
+        regs: u8,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -108,20 +139,53 @@ pub struct MemInfo {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Simple(SimpleFields),
-    Adr { imm: i64, rd: u8 },
-    Adrp { imm: i64, rd: u8 },
-    BImm { off: i64, link: bool },
-    BCond { off: i64, cond: u8 },
-    Cbz { off: i64, rt: u8, is64: bool, nonzero: bool },
-    Tbz { off: i64, rt: u8, bit: u8, nonzero: bool },
-    BReg { kind: BRegKind, rn: u8 },
+    Adr {
+        imm: i64,
+        rd: u8,
+    },
+    Adrp {
+        imm: i64,
+        rd: u8,
+    },
+    BImm {
+        off: i64,
+        link: bool,
+    },
+    BCond {
+        off: i64,
+        cond: u8,
+    },
+    Cbz {
+        off: i64,
+        rt: u8,
+        is64: bool,
+        nonzero: bool,
+    },
+    Tbz {
+        off: i64,
+        rt: u8,
+        bit: u8,
+        nonzero: bool,
+    },
+    BReg {
+        kind: BRegKind,
+        rn: u8,
+    },
     Svc,
     Brk,
     Nop,
     Mem(MemInfo),
-    Mrs { reg: SysReg, rt: u8 },
-    Msr { reg: SysReg, rt: u8 },
-    IcIvau { rt: u8 },
+    Mrs {
+        reg: SysReg,
+        rt: u8,
+    },
+    Msr {
+        reg: SysReg,
+        rt: u8,
+    },
+    IcIvau {
+        rt: u8,
+    },
     /// The dispatcher emulates this one instruction.
     Emulate,
     Unsupported,
@@ -180,16 +244,28 @@ fn decode_dp_imm(w: u32) -> Kind {
         0x1100_0000 => {
             // ADD/SUB (immediate): S at bit 29; rd=31 is SP unless S.
             let s = (w >> 29) & 1;
-            simple(&[Field { shift: 0, sp: s == 0 }, RN_SP])
+            simple(&[
+                Field {
+                    shift: 0,
+                    sp: s == 0,
+                },
+                RN_SP,
+            ])
         }
         0x1200_0000 => {
             // Logical (immediate): opc[30:29]; ANDS has rd=XZR at 31.
             let opc = (w >> 29) & 3;
-            simple(&[Field { shift: 0, sp: opc != 3 }, RN_SP])
+            simple(&[
+                Field {
+                    shift: 0,
+                    sp: opc != 3,
+                },
+                RN_SP,
+            ])
         }
-        0x1280_0000 => simple(&[RD]),          // Move wide (immediate)
-        0x1300_0000 => simple(&[RD, RN]),      // Bitfield
-        0x1380_0000 => simple(&[RD, RN, RM]),  // Extract
+        0x1280_0000 => simple(&[RD]),         // Move wide (immediate)
+        0x1300_0000 => simple(&[RD, RN]),     // Bitfield
+        0x1380_0000 => simple(&[RD, RN, RM]), // Extract
         _ => Kind::Unsupported,
     }
 }
@@ -205,7 +281,14 @@ fn decode_dp_reg(w: u32) -> Kind {
             } else {
                 // ADD/ADDS/SUB/SUBS (extended register): SP allowed in rn, and rd unless S.
                 let s = (w >> 29) & 1;
-                simple(&[Field { shift: 0, sp: s == 0 }, RN_SP, RM])
+                simple(&[
+                    Field {
+                        shift: 0,
+                        sp: s == 0,
+                    },
+                    RN_SP,
+                    RM,
+                ])
             }
         }
         0x1B00_0000 => simple(&[RD, RN, RM, RA]), // MADD/MSUB/SMADDL/SMSUBL/SMULH/UMULH
@@ -321,9 +404,18 @@ fn decode_branch_sys(w: u32) -> Kind {
         let opc = (w >> 21) & 0xF;
         let rn = ((w >> 5) & 31) as u8;
         return match opc {
-            0 => Kind::BReg { kind: BRegKind::Br, rn },
-            1 => Kind::BReg { kind: BRegKind::Blr, rn },
-            2 => Kind::BReg { kind: BRegKind::Ret, rn },
+            0 => Kind::BReg {
+                kind: BRegKind::Br,
+                rn,
+            },
+            1 => Kind::BReg {
+                kind: BRegKind::Blr,
+                rn,
+            },
+            2 => Kind::BReg {
+                kind: BRegKind::Ret,
+                rn,
+            },
             _ => Kind::Unsupported,
         };
     }
@@ -338,7 +430,11 @@ fn decode_sys(w: u32) -> Kind {
     // Hints (NOP, YIELD, WFE, WFI, SEV, PAC*, BTI, ...): N in bits 11:5.
     if w & 0xFFFF_F81F == 0xD503_201F {
         let n = (w >> 5) & 0x7F;
-        return if n == 2 || n == 3 { Kind::Nop } else { simple(&[]) };
+        return if n == 2 || n == 3 {
+            Kind::Nop
+        } else {
+            simple(&[])
+        };
     }
     // Barriers: CLREX, DSB, DMB, ISB, SB.
     if w & 0xFFFF_F01F == 0xD503_301F {
@@ -396,15 +492,31 @@ fn decode_sys(w: u32) -> Kind {
         _ => {
             // An unknown system register: let the dispatcher report a good
             // message (it can decode the word) or emulate a known one.
-            return if mrs { Kind::Emulate } else { Kind::Unsupported };
+            return if mrs {
+                Kind::Emulate
+            } else {
+                Kind::Unsupported
+            };
         }
     };
     match reg {
         SysReg::TpidrEl0 => {
-            if mrs { Kind::Mrs { reg, rt } } else { Kind::Msr { reg, rt } }
+            if mrs {
+                Kind::Mrs { reg, rt }
+            } else {
+                Kind::Msr { reg, rt }
+            }
         }
-        SysReg::TpidrroEl0 | SysReg::CtrEl0 | SysReg::DczidEl0 | SysReg::Cntvct | SysReg::Cntfrq => {
-            if mrs { Kind::Mrs { reg, rt } } else { Kind::Unsupported }
+        SysReg::TpidrroEl0
+        | SysReg::CtrEl0
+        | SysReg::DczidEl0
+        | SysReg::Cntvct
+        | SysReg::Cntfrq => {
+            if mrs {
+                Kind::Mrs { reg, rt }
+            } else {
+                Kind::Unsupported
+            }
         }
         SysReg::Nzcv | SysReg::Fpcr | SysReg::Fpsr | SysReg::Rndr | SysReg::Rndrrs => {
             // Host registers with the guest's own values: copy verbatim.
@@ -443,7 +555,12 @@ fn decode_ldst(w: u32) -> Kind {
         };
         return Kind::Mem(MemInfo {
             access: Access::Load,
-            kind: MKind::Single { rt, v: vflag, bytes, signed },
+            kind: MKind::Single {
+                rt,
+                v: vflag,
+                bytes,
+                signed,
+            },
             mode: AMode::Literal(off),
             rn: 31,
             raw: 0,
@@ -459,7 +576,15 @@ fn decode_ldst(w: u32) -> Kind {
         let rt = (w & 31) as u8;
         return Kind::Mem(MemInfo {
             access: Access::Atomic,
-            kind: MKind::Raw { rt, rt2: 31, bytes: 1u8 << size, pair: false, signed: false, v: false, regs: 1 },
+            kind: MKind::Raw {
+                rt,
+                rt2: 31,
+                bytes: 1u8 << size,
+                pair: false,
+                signed: false,
+                v: false,
+                regs: 1,
+            },
             mode: AMode::Base,
             rn: ((w >> 5) & 31) as u8,
             raw: w & !(0x1F << 5),
@@ -498,12 +623,12 @@ fn decode_exclusive(w: u32) -> Kind {
     let raw = w & !(0x1F << 5);
     let bytes = 1u8 << size;
     let (access, pair) = match f {
-        0b000 => (Access::Store, false), // STXR/STLXR
-        0b010 => (Access::Load, false),  // LDXR/LDAXR
-        0b100 => (Access::Store, false), // STLR/STLLR
-        0b110 => (Access::Load, false),  // LDAR
-        0b001 => (Access::Store, true),  // STXP/STLXP
-        0b011 => (Access::Load, true),   // LDXP/LDAXP
+        0b000 => (Access::Store, false),          // STXR/STLXR
+        0b010 => (Access::Load, false),           // LDXR/LDAXR
+        0b100 => (Access::Store, false),          // STLR/STLLR
+        0b110 => (Access::Load, false),           // LDAR
+        0b001 => (Access::Store, true),           // STXP/STLXP
+        0b011 => (Access::Load, true),            // LDXP/LDAXP
         0b101 | 0b111 => (Access::Atomic, false), // CAS family
         _ => return Kind::Unsupported,
     };
@@ -513,7 +638,15 @@ fn decode_exclusive(w: u32) -> Kind {
         }
         return Kind::Mem(MemInfo {
             access,
-            kind: MKind::Raw { rt, rt2, bytes: 16, pair: true, signed: false, v: false, regs: 2 },
+            kind: MKind::Raw {
+                rt,
+                rt2,
+                bytes: 16,
+                pair: true,
+                signed: false,
+                v: false,
+                regs: 2,
+            },
             mode: AMode::Base,
             rn,
             raw,
@@ -523,7 +656,15 @@ fn decode_exclusive(w: u32) -> Kind {
     let _ = rs;
     Kind::Mem(MemInfo {
         access,
-        kind: MKind::Raw { rt, rt2: 31, bytes, pair: false, signed: false, v: false, regs: 1 },
+        kind: MKind::Raw {
+            rt,
+            rt2: 31,
+            bytes,
+            pair: false,
+            signed: false,
+            v: false,
+            regs: 1,
+        },
         mode: AMode::Base,
         rn,
         raw,
@@ -541,9 +682,9 @@ fn decode_pair(w: u32) -> Kind {
     let rt = (w & 31) as u8;
     let (per, signed) = if v == 1 {
         match opc {
-            0 => (4u64, false),  // S
-            1 => (8, false),     // D
-            2 => (16, false),    // Q
+            0 => (4u64, false), // S
+            1 => (8, false),    // D
+            2 => (16, false),   // Q
             _ => return Kind::Unsupported,
         }
     } else {
@@ -561,7 +702,14 @@ fn decode_pair(w: u32) -> Kind {
     };
     let imm = imm7 * per as i64;
     let (mode, _writeback) = match mode2 {
-        0 | 2 => (if imm == 0 { AMode::Base } else { AMode::Off(imm) }, false),
+        0 | 2 => (
+            if imm == 0 {
+                AMode::Base
+            } else {
+                AMode::Off(imm)
+            },
+            false,
+        ),
         1 => (AMode::Post(imm), true),
         3 => (AMode::Pre(imm), true),
         _ => return Kind::Unsupported,
@@ -601,11 +749,23 @@ fn decode_structured(w: u32) -> Kind {
     };
     let per: u8 = if q == 1 { 16 } else { 8 };
     let total = regs * per;
-    let mode = if post == 1 { AMode::Post(total as i64) } else { AMode::Base };
+    let mode = if post == 1 {
+        AMode::Post(total as i64)
+    } else {
+        AMode::Base
+    };
     let access = if l == 1 { Access::Load } else { Access::Store };
     Kind::Mem(MemInfo {
         access,
-        kind: MKind::Raw { rt, rt2: 31, bytes: total, pair: false, signed: false, v: true, regs },
+        kind: MKind::Raw {
+            rt,
+            rt2: 31,
+            bytes: total,
+            pair: false,
+            signed: false,
+            v: true,
+            regs,
+        },
         mode,
         rn,
         raw: w & !(0x1F << 5),
@@ -641,14 +801,23 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
         }
     };
     let access = if load { Access::Load } else { Access::Store };
-    let kind = MKind::Single { rt, v: v == 1, bytes, signed };
+    let kind = MKind::Single {
+        rt,
+        v: v == 1,
+        bytes,
+        signed,
+    };
 
     let raw: u32;
     let mode;
     if uoff {
         let unit = if v == 1 && opc >= 2 { 4 } else { size };
         let imm = (((w >> 10) & 0xFFF) as i64) << unit;
-        mode = if imm == 0 { AMode::Base } else { AMode::Off(imm) };
+        mode = if imm == 0 {
+            AMode::Base
+        } else {
+            AMode::Off(imm)
+        };
         raw = w & !((0xFFF << 10) | (0x1F << 5));
     } else if (w >> 21) & 1 == 1 {
         // Register offset.
@@ -656,7 +825,11 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
         let option = ((w >> 13) & 7) as u8;
         let s = (w >> 12) & 1;
         let shift = if s == 1 { size as u8 } else { 0 };
-        mode = if rm == 31 { AMode::Base } else { AMode::Reg { rm, option, shift } };
+        mode = if rm == 31 {
+            AMode::Base
+        } else {
+            AMode::Reg { rm, option, shift }
+        };
         // The host instruction runs at [Rn, #0]: clear the index register.
         raw = ((w & !(0x1F << 16)) | (31 << 16)) & !(0x1F << 5);
     } else {
@@ -676,7 +849,13 @@ fn decode_single(w: u32, uoff: bool) -> Kind {
         };
         raw = w & !((0x1FF << 12) | (0x1F << 5));
     }
-    Kind::Mem(MemInfo { access, kind, mode, rn, raw })
+    Kind::Mem(MemInfo {
+        access,
+        kind,
+        mode,
+        rn,
+        raw,
+    })
 }
 
 #[cfg(test)]
@@ -708,9 +887,16 @@ mod tests {
         ];
         for &w in simple_words {
             let k = decode(w);
-            assert!(is_simple(k), "{:08x} decoded as {:?}, expected Simple", w, k);
+            assert!(
+                is_simple(k),
+                "{:08x} decoded as {:?}, expected Simple",
+                w,
+                k
+            );
         }
-        let nop_words: &[u32] = &[0xd503205f, 0xd503207f, 0xd50b7b20, 0xf9800000, 0xf9802000, 0xf8a16800, 0xd8000bc0];
+        let nop_words: &[u32] = &[
+            0xd503205f, 0xd503207f, 0xd50b7b20, 0xf9800000, 0xf9802000, 0xf8a16800, 0xd8000bc0,
+        ];
         for &w in nop_words {
             assert_eq!(decode(w), Kind::Nop, "{:08x}", w);
         }
@@ -721,24 +907,119 @@ mod tests {
         assert!(matches!(decode(0x1400005b), Kind::BImm { link: false, .. }));
         assert!(matches!(decode(0x9400005a), Kind::BImm { link: true, .. }));
         assert!(matches!(decode(0x54000b20), Kind::BCond { cond: 0, .. }));
-        assert!(matches!(decode(0xb4000b00), Kind::Cbz { is64: true, nonzero: false, .. }));
-        assert!(matches!(decode(0x35000ae1), Kind::Cbz { is64: false, nonzero: true, rt: 1, .. }));
-        assert!(matches!(decode(0x36180ac0), Kind::Tbz { bit: 3, nonzero: false, .. }));
-        assert!(matches!(decode(0xb7400aa1), Kind::Tbz { bit: 40, nonzero: true, .. }));
-        assert_eq!(decode(0xd61f0000), Kind::BReg { kind: BRegKind::Br, rn: 0 });
-        assert_eq!(decode(0xd63f0020), Kind::BReg { kind: BRegKind::Blr, rn: 1 });
-        assert_eq!(decode(0xd65f03c0), Kind::BReg { kind: BRegKind::Ret, rn: 30 });
-        assert_eq!(decode(0xd65f0040), Kind::BReg { kind: BRegKind::Ret, rn: 2 });
+        assert!(matches!(
+            decode(0xb4000b00),
+            Kind::Cbz {
+                is64: true,
+                nonzero: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decode(0x35000ae1),
+            Kind::Cbz {
+                is64: false,
+                nonzero: true,
+                rt: 1,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decode(0x36180ac0),
+            Kind::Tbz {
+                bit: 3,
+                nonzero: false,
+                ..
+            }
+        ));
+        assert!(matches!(
+            decode(0xb7400aa1),
+            Kind::Tbz {
+                bit: 40,
+                nonzero: true,
+                ..
+            }
+        ));
+        assert_eq!(
+            decode(0xd61f0000),
+            Kind::BReg {
+                kind: BRegKind::Br,
+                rn: 0
+            }
+        );
+        assert_eq!(
+            decode(0xd63f0020),
+            Kind::BReg {
+                kind: BRegKind::Blr,
+                rn: 1
+            }
+        );
+        assert_eq!(
+            decode(0xd65f03c0),
+            Kind::BReg {
+                kind: BRegKind::Ret,
+                rn: 30
+            }
+        );
+        assert_eq!(
+            decode(0xd65f0040),
+            Kind::BReg {
+                kind: BRegKind::Ret,
+                rn: 2
+            }
+        );
         assert_eq!(decode(0xd4000001), Kind::Svc);
         assert_eq!(decode(0xd4200000), Kind::Brk);
         // System registers
-        assert!(matches!(decode(0xd53bd040), Kind::Mrs { reg: SysReg::TpidrEl0, rt: 0 }));
-        assert!(matches!(decode(0xd51bd040), Kind::Msr { reg: SysReg::TpidrEl0, rt: 0 }));
-        assert!(matches!(decode(0xd53bd060), Kind::Mrs { reg: SysReg::TpidrroEl0, rt: 0 }));
-        assert!(matches!(decode(0xd53b0020), Kind::Mrs { reg: SysReg::CtrEl0, rt: 0 }));
-        assert!(matches!(decode(0xd53b00e0), Kind::Mrs { reg: SysReg::DczidEl0, rt: 0 }));
-        assert!(matches!(decode(0xd53be040), Kind::Mrs { reg: SysReg::Cntvct, rt: 0 }));
-        assert!(matches!(decode(0xd53be000), Kind::Mrs { reg: SysReg::Cntfrq, rt: 0 }));
+        assert!(matches!(
+            decode(0xd53bd040),
+            Kind::Mrs {
+                reg: SysReg::TpidrEl0,
+                rt: 0
+            }
+        ));
+        assert!(matches!(
+            decode(0xd51bd040),
+            Kind::Msr {
+                reg: SysReg::TpidrEl0,
+                rt: 0
+            }
+        ));
+        assert!(matches!(
+            decode(0xd53bd060),
+            Kind::Mrs {
+                reg: SysReg::TpidrroEl0,
+                rt: 0
+            }
+        ));
+        assert!(matches!(
+            decode(0xd53b0020),
+            Kind::Mrs {
+                reg: SysReg::CtrEl0,
+                rt: 0
+            }
+        ));
+        assert!(matches!(
+            decode(0xd53b00e0),
+            Kind::Mrs {
+                reg: SysReg::DczidEl0,
+                rt: 0
+            }
+        ));
+        assert!(matches!(
+            decode(0xd53be040),
+            Kind::Mrs {
+                reg: SysReg::Cntvct,
+                rt: 0
+            }
+        ));
+        assert!(matches!(
+            decode(0xd53be000),
+            Kind::Mrs {
+                reg: SysReg::Cntfrq,
+                rt: 0
+            }
+        ));
         assert!(is_simple(decode(0xd53b2400))); // mrs x0, rndr: host's own instruction
         assert_eq!(decode(0xd50b7520), Kind::IcIvau { rt: 0 });
         // Unknown system registers go to the dispatcher.
@@ -750,64 +1031,365 @@ mod tests {
 
     #[test]
     fn classify_memory_forms() {
-        let check = |w: u32, want: &dyn Fn(&MemInfo) -> bool| {
-            match decode(w) {
-                Kind::Mem(m) => assert!(want(&m), "{:08x} decoded as {:?}", w, m),
-                other => panic!("{:08x} decoded as {:?}, expected Mem", w, other),
-            }
+        let check = |w: u32, want: &dyn Fn(&MemInfo) -> bool| match decode(w) {
+            Kind::Mem(m) => assert!(want(&m), "{:08x} decoded as {:?}", w, m),
+            other => panic!("{:08x} decoded as {:?}, expected Mem", w, other),
         };
         // ldr x0, [x1] / ldr w0, [x1, #8] / ldr x0, [x1, #32760]
-        check(0xf9400020, &|m| m.kind == MKind::Single { rt: 0, v: false, bytes: 8, signed: false } && m.mode == AMode::Base && m.access == Access::Load);
-        check(0xb9400820, &|m| m.mode == AMode::Off(8) && m.kind == MKind::Single { rt: 0, v: false, bytes: 4, signed: false });
+        check(0xf9400020, &|m| {
+            m.kind
+                == MKind::Single {
+                    rt: 0,
+                    v: false,
+                    bytes: 8,
+                    signed: false,
+                }
+                && m.mode == AMode::Base
+                && m.access == Access::Load
+        });
+        check(0xb9400820, &|m| {
+            m.mode == AMode::Off(8)
+                && m.kind
+                    == MKind::Single {
+                        rt: 0,
+                        v: false,
+                        bytes: 4,
+                        signed: false,
+                    }
+        });
         check(0xf97ffc20, &|m| m.mode == AMode::Off(32760));
         // register offset forms
-        check(0xf8626820, &|m| m.mode == AMode::Reg { rm: 2, option: 3, shift: 0 } && (m.raw >> 16) & 31 == 31);
-        check(0xf8627820, &|m| m.mode == AMode::Reg { rm: 2, option: 3, shift: 3 });
-        check(0xb8625820, &|m| m.mode == AMode::Reg { rm: 2, option: 2, shift: 2 });
-        check(0xf862e820, &|m| m.mode == AMode::Reg { rm: 2, option: 7, shift: 0 });
+        check(0xf8626820, &|m| {
+            m.mode
+                == AMode::Reg {
+                    rm: 2,
+                    option: 3,
+                    shift: 0,
+                }
+                && (m.raw >> 16) & 31 == 31
+        });
+        check(0xf8627820, &|m| {
+            m.mode
+                == AMode::Reg {
+                    rm: 2,
+                    option: 3,
+                    shift: 3,
+                }
+        });
+        check(0xb8625820, &|m| {
+            m.mode
+                == AMode::Reg {
+                    rm: 2,
+                    option: 2,
+                    shift: 2,
+                }
+        });
+        check(0xf862e820, &|m| {
+            m.mode
+                == AMode::Reg {
+                    rm: 2,
+                    option: 7,
+                    shift: 0,
+                }
+        });
         // pre/post/unscaled
         check(0xf8408c20, &|m| m.mode == AMode::Pre(8));
         check(0xf8408420, &|m| m.mode == AMode::Post(8));
         check(0xf85f8020, &|m| m.mode == AMode::Off(-8));
         check(0xb8404420, &|m| m.mode == AMode::Post(4));
         // SIMD single
-        check(0x3d800020, &|m| m.kind == MKind::Single { rt: 0, v: true, bytes: 16, signed: false } && m.access == Access::Store);
-        check(0x3dc00420, &|m| m.kind == MKind::Single { rt: 0, v: true, bytes: 16, signed: false } && m.mode == AMode::Off(16));
-        check(0xfd400020, &|m| m.kind == MKind::Single { rt: 0, v: true, bytes: 8, signed: false });
-        check(0x7d400020, &|m| m.kind == MKind::Single { rt: 0, v: true, bytes: 2, signed: false });
-        check(0x3d400020, &|m| m.kind == MKind::Single { rt: 0, v: true, bytes: 1, signed: false });
+        check(0x3d800020, &|m| {
+            m.kind
+                == MKind::Single {
+                    rt: 0,
+                    v: true,
+                    bytes: 16,
+                    signed: false,
+                }
+                && m.access == Access::Store
+        });
+        check(0x3dc00420, &|m| {
+            m.kind
+                == MKind::Single {
+                    rt: 0,
+                    v: true,
+                    bytes: 16,
+                    signed: false,
+                }
+                && m.mode == AMode::Off(16)
+        });
+        check(0xfd400020, &|m| {
+            m.kind
+                == MKind::Single {
+                    rt: 0,
+                    v: true,
+                    bytes: 8,
+                    signed: false,
+                }
+        });
+        check(0x7d400020, &|m| {
+            m.kind
+                == MKind::Single {
+                    rt: 0,
+                    v: true,
+                    bytes: 2,
+                    signed: false,
+                }
+        });
+        check(0x3d400020, &|m| {
+            m.kind
+                == MKind::Single {
+                    rt: 0,
+                    v: true,
+                    bytes: 1,
+                    signed: false,
+                }
+        });
         check(0x3cc10420, &|m| m.mode == AMode::Post(16));
         // literal
-        check(0x58000c40, &|m| m.mode == AMode::Literal(0x188) && m.kind == MKind::Single { rt: 0, v: false, bytes: 8, signed: false });
-        check(0x9c000c60, &|m| m.mode == AMode::Literal(0x18c) && m.kind == MKind::Single { rt: 0, v: true, bytes: 16, signed: false });
+        check(0x58000c40, &|m| {
+            m.mode == AMode::Literal(0x188)
+                && m.kind
+                    == MKind::Single {
+                        rt: 0,
+                        v: false,
+                        bytes: 8,
+                        signed: false,
+                    }
+        });
+        check(0x9c000c60, &|m| {
+            m.mode == AMode::Literal(0x18c)
+                && m.kind
+                    == MKind::Single {
+                        rt: 0,
+                        v: true,
+                        bytes: 16,
+                        signed: false,
+                    }
+        });
         // pairs
-        check(0xa9bf07e0, &|m| m.mode == AMode::Pre(-16) && m.kind == MKind::Raw { rt: 0, rt2: 1, bytes: 16, pair: true, signed: false, v: false, regs: 2 });
-        check(0xa8c17bfd, &|m| m.mode == AMode::Post(16) && m.kind == MKind::Raw { rt: 29, rt2: 30, bytes: 16, pair: true, signed: false, v: false, regs: 2 });
-        check(0xa90107e0, &|m| m.mode == AMode::Off(16) && m.access == Access::Store);
-        check(0xacc10600, &|m| m.mode == AMode::Post(32) && m.kind == MKind::Raw { rt: 0, rt2: 1, bytes: 32, pair: true, signed: false, v: true, regs: 2 });
-        check(0x2d400420, &|m| m.kind == MKind::Raw { rt: 0, rt2: 1, bytes: 8, pair: true, signed: false, v: true, regs: 2 });
-        check(0x69400420, &|m| m.kind == MKind::Raw { rt: 0, rt2: 1, bytes: 8, pair: true, signed: true, v: false, regs: 2 });
-        check(0xa8400420, &|m| m.mode == AMode::Base && m.access == Access::Load);
+        check(0xa9bf07e0, &|m| {
+            m.mode == AMode::Pre(-16)
+                && m.kind
+                    == MKind::Raw {
+                        rt: 0,
+                        rt2: 1,
+                        bytes: 16,
+                        pair: true,
+                        signed: false,
+                        v: false,
+                        regs: 2,
+                    }
+        });
+        check(0xa8c17bfd, &|m| {
+            m.mode == AMode::Post(16)
+                && m.kind
+                    == MKind::Raw {
+                        rt: 29,
+                        rt2: 30,
+                        bytes: 16,
+                        pair: true,
+                        signed: false,
+                        v: false,
+                        regs: 2,
+                    }
+        });
+        check(0xa90107e0, &|m| {
+            m.mode == AMode::Off(16) && m.access == Access::Store
+        });
+        check(0xacc10600, &|m| {
+            m.mode == AMode::Post(32)
+                && m.kind
+                    == MKind::Raw {
+                        rt: 0,
+                        rt2: 1,
+                        bytes: 32,
+                        pair: true,
+                        signed: false,
+                        v: true,
+                        regs: 2,
+                    }
+        });
+        check(0x2d400420, &|m| {
+            m.kind
+                == MKind::Raw {
+                    rt: 0,
+                    rt2: 1,
+                    bytes: 8,
+                    pair: true,
+                    signed: false,
+                    v: true,
+                    regs: 2,
+                }
+        });
+        check(0x69400420, &|m| {
+            m.kind
+                == MKind::Raw {
+                    rt: 0,
+                    rt2: 1,
+                    bytes: 8,
+                    pair: true,
+                    signed: true,
+                    v: false,
+                    regs: 2,
+                }
+        });
+        check(0xa8400420, &|m| {
+            m.mode == AMode::Base && m.access == Access::Load
+        });
         // exclusives
-        check(0xc85f7c20, &|m| m.access == Access::Load && m.kind == MKind::Raw { rt: 0, rt2: 31, bytes: 8, pair: false, signed: false, v: false, regs: 1 });
-        check(0xc8027c20, &|m| m.access == Access::Store && m.kind == MKind::Raw { rt: 0, rt2: 31, bytes: 8, pair: false, signed: false, v: false, regs: 1 });
+        check(0xc85f7c20, &|m| {
+            m.access == Access::Load
+                && m.kind
+                    == MKind::Raw {
+                        rt: 0,
+                        rt2: 31,
+                        bytes: 8,
+                        pair: false,
+                        signed: false,
+                        v: false,
+                        regs: 1,
+                    }
+        });
+        check(0xc8027c20, &|m| {
+            m.access == Access::Store
+                && m.kind
+                    == MKind::Raw {
+                        rt: 0,
+                        rt2: 31,
+                        bytes: 8,
+                        pair: false,
+                        signed: false,
+                        v: false,
+                        regs: 1,
+                    }
+        });
         check(0xc8dffc20, &|m| m.access == Access::Load);
         check(0xc89ffc20, &|m| m.access == Access::Store);
-        check(0xc87f0440, &|m| m.kind == MKind::Raw { rt: 0, rt2: 1, bytes: 16, pair: true, signed: false, v: false, regs: 2 } && m.access == Access::Load);
-        check(0xc8230440, &|m| m.access == Access::Store && m.kind == MKind::Raw { rt: 0, rt2: 1, bytes: 16, pair: true, signed: false, v: false, regs: 2 });
+        check(0xc87f0440, &|m| {
+            m.kind
+                == MKind::Raw {
+                    rt: 0,
+                    rt2: 1,
+                    bytes: 16,
+                    pair: true,
+                    signed: false,
+                    v: false,
+                    regs: 2,
+                }
+                && m.access == Access::Load
+        });
+        check(0xc8230440, &|m| {
+            m.access == Access::Store
+                && m.kind
+                    == MKind::Raw {
+                        rt: 0,
+                        rt2: 1,
+                        bytes: 16,
+                        pair: true,
+                        signed: false,
+                        v: false,
+                        regs: 2,
+                    }
+        });
         // CAS family
-        check(0xc8a07c41, &|m| m.access == Access::Atomic && m.kind == MKind::Raw { rt: 1, rt2: 31, bytes: 8, pair: false, signed: false, v: false, regs: 1 });
-        check(0x88e0fc41, &|m| m.access == Access::Atomic && m.kind == MKind::Raw { rt: 1, rt2: 31, bytes: 4, pair: false, signed: false, v: false, regs: 1 });
+        check(0xc8a07c41, &|m| {
+            m.access == Access::Atomic
+                && m.kind
+                    == MKind::Raw {
+                        rt: 1,
+                        rt2: 31,
+                        bytes: 8,
+                        pair: false,
+                        signed: false,
+                        v: false,
+                        regs: 1,
+                    }
+        });
+        check(0x88e0fc41, &|m| {
+            m.access == Access::Atomic
+                && m.kind
+                    == MKind::Raw {
+                        rt: 1,
+                        rt2: 31,
+                        bytes: 4,
+                        pair: false,
+                        signed: false,
+                        v: false,
+                        regs: 1,
+                    }
+        });
         // LSE
-        check(0xb8200041, &|m| m.access == Access::Atomic && m.kind == MKind::Raw { rt: 1, rt2: 31, bytes: 4, pair: false, signed: false, v: false, regs: 1 });
-        check(0xf820005f, &|m| m.access == Access::Atomic && m.kind == MKind::Raw { rt: 31, rt2: 31, bytes: 8, pair: false, signed: false, v: false, regs: 1 });
+        check(0xb8200041, &|m| {
+            m.access == Access::Atomic
+                && m.kind
+                    == MKind::Raw {
+                        rt: 1,
+                        rt2: 31,
+                        bytes: 4,
+                        pair: false,
+                        signed: false,
+                        v: false,
+                        regs: 1,
+                    }
+        });
+        check(0xf820005f, &|m| {
+            m.access == Access::Atomic
+                && m.kind
+                    == MKind::Raw {
+                        rt: 31,
+                        rt2: 31,
+                        bytes: 8,
+                        pair: false,
+                        signed: false,
+                        v: false,
+                        regs: 1,
+                    }
+        });
         check(0xf8e00041, &|m| m.access == Access::Atomic);
         check(0xf8208041, &|m| m.access == Access::Atomic); // swp
-        // structured SIMD
-        check(0x4c407020, &|m| m.kind == MKind::Raw { rt: 0, rt2: 31, bytes: 16, pair: false, signed: false, v: true, regs: 1 } && m.mode == AMode::Base && m.access == Access::Load);
-        check(0x4c40a020, &|m| m.kind == MKind::Raw { rt: 0, rt2: 31, bytes: 32, pair: false, signed: false, v: true, regs: 2 });
-        check(0x4c9fa020, &|m| m.mode == AMode::Post(32) && m.access == Access::Store);
-        check(0x4c407820, &|m| m.kind == MKind::Raw { rt: 0, rt2: 31, bytes: 16, pair: false, signed: false, v: true, regs: 1 });
+                                                            // structured SIMD
+        check(0x4c407020, &|m| {
+            m.kind
+                == MKind::Raw {
+                    rt: 0,
+                    rt2: 31,
+                    bytes: 16,
+                    pair: false,
+                    signed: false,
+                    v: true,
+                    regs: 1,
+                }
+                && m.mode == AMode::Base
+                && m.access == Access::Load
+        });
+        check(0x4c40a020, &|m| {
+            m.kind
+                == MKind::Raw {
+                    rt: 0,
+                    rt2: 31,
+                    bytes: 32,
+                    pair: false,
+                    signed: false,
+                    v: true,
+                    regs: 2,
+                }
+        });
+        check(0x4c9fa020, &|m| {
+            m.mode == AMode::Post(32) && m.access == Access::Store
+        });
+        check(0x4c407820, &|m| {
+            m.kind
+                == MKind::Raw {
+                    rt: 0,
+                    rt2: 31,
+                    bytes: 16,
+                    pair: false,
+                    signed: false,
+                    v: true,
+                    regs: 1,
+                }
+        });
         // single-structure form is not supported
         assert_eq!(decode(0x4d40c020), Kind::Unsupported);
     }

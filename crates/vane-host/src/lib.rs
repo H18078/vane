@@ -197,25 +197,48 @@ pub fn open_file(path: &[u8], f: &OpenFlags, mode: u32) -> Result<File, Errno> {
         // O_RDONLY is read=true in OpenOptions terms.
         o.read(true);
     }
-    o.create(f.create).create_new(f.excl).truncate(f.trunc).append(f.append);
+    o.create(f.create)
+        .create_new(f.excl)
+        .truncate(f.trunc)
+        .append(f.append);
     #[cfg(target_os = "linux")]
     {
         let mut flags: i32 = 0;
-        if f.directory { flags |= libc::O_DIRECTORY; }
-        if f.nofollow { flags |= libc::O_NOFOLLOW; }
-        if f.nonblock { flags |= libc::O_NONBLOCK; }
-        if f.cloexec { flags |= libc::O_CLOEXEC; }
-        if f.sync { flags |= libc::O_SYNC; }
+        if f.directory {
+            flags |= libc::O_DIRECTORY;
+        }
+        if f.nofollow {
+            flags |= libc::O_NOFOLLOW;
+        }
+        if f.nonblock {
+            flags |= libc::O_NONBLOCK;
+        }
+        if f.cloexec {
+            flags |= libc::O_CLOEXEC;
+        }
+        if f.sync {
+            flags |= libc::O_SYNC;
+        }
         o.custom_flags(flags);
     }
     #[cfg(target_vendor = "apple")]
     {
         let mut flags: i32 = 0;
-        if f.directory { flags |= libc::O_DIRECTORY; }
-        if f.nofollow { flags |= libc::O_NOFOLLOW; }
-        if f.nonblock { flags |= libc::O_NONBLOCK; }
-        if f.cloexec { flags |= libc::O_CLOEXEC; }
-        if f.sync { flags |= libc::O_SYNC; }
+        if f.directory {
+            flags |= libc::O_DIRECTORY;
+        }
+        if f.nofollow {
+            flags |= libc::O_NOFOLLOW;
+        }
+        if f.nonblock {
+            flags |= libc::O_NONBLOCK;
+        }
+        if f.cloexec {
+            flags |= libc::O_CLOEXEC;
+        }
+        if f.sync {
+            flags |= libc::O_SYNC;
+        }
         o.custom_flags(flags);
     }
     if f.create {
@@ -250,10 +273,7 @@ pub fn list_dir(path: &[u8]) -> Result<Vec<DirEntry>, Errno> {
         } else {
             0
         };
-        let ino = ent
-            .metadata()
-            .map(|m| m.ino())
-            .unwrap_or(0);
+        let ino = ent.metadata().map(|m| m.ino()).unwrap_or(0);
         out.push(DirEntry { ino, dtype, name });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -289,13 +309,19 @@ pub fn readlink(path: &[u8]) -> Result<Vec<u8>, Errno> {
 // ---------------------------------------------------------------- time & random
 
 pub fn monotonic_ns() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
     (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
 }
 
 pub fn realtime_ns() -> u64 {
-    let mut ts = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     unsafe { libc::clock_gettime(libc::CLOCK_REALTIME, &mut ts) };
     (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
 }
@@ -328,7 +354,8 @@ pub fn fill_random(buf: &mut [u8]) -> Result<(), Errno> {
     {
         // getentropy fills at most 256 bytes per call.
         for chunk in buf.chunks_mut(256) {
-            let r = unsafe { libc::getentropy(chunk.as_mut_ptr() as *mut libc::c_void, chunk.len()) };
+            let r =
+                unsafe { libc::getentropy(chunk.as_mut_ptr() as *mut libc::c_void, chunk.len()) };
             if r != 0 {
                 return Err(io_errno(&io::Error::last_os_error()));
             }
@@ -370,7 +397,10 @@ impl Reservation {
         if p == libc::MAP_FAILED {
             return Err(io_errno(&io::Error::last_os_error()));
         }
-        Ok(Reservation { base: p as *mut u8, size })
+        Ok(Reservation {
+            base: p as *mut u8,
+            size,
+        })
     }
 
     pub fn base(&self) -> *mut u8 {
@@ -385,7 +415,11 @@ impl Reservation {
     pub fn commit(&self, off: usize, len: usize) -> Result<(), Errno> {
         self.assert_in(off, len);
         let r = unsafe {
-            libc::mprotect(self.base.add(off) as *mut libc::c_void, len, libc::PROT_READ | libc::PROT_WRITE)
+            libc::mprotect(
+                self.base.add(off) as *mut libc::c_void,
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+            )
         };
         if r != 0 {
             return Err(io_errno(&io::Error::last_os_error()));
@@ -398,15 +432,31 @@ impl Reservation {
         self.assert_in(off, len);
         unsafe {
             // Best effort: dropping the physical pages first, then removing access.
-            libc::madvise(self.base.add(off) as *mut libc::c_void, len, libc::MADV_DONTNEED);
-            libc::mprotect(self.base.add(off) as *mut libc::c_void, len, libc::PROT_NONE);
+            libc::madvise(
+                self.base.add(off) as *mut libc::c_void,
+                len,
+                libc::MADV_DONTNEED,
+            );
+            libc::mprotect(
+                self.base.add(off) as *mut libc::c_void,
+                len,
+                libc::PROT_NONE,
+            );
         }
         Ok(())
     }
 
     fn assert_in(&self, off: usize, len: usize) {
-        debug_assert!(off % PAGE_SIZE == 0 && len % PAGE_SIZE == 0, "unaligned reservation op");
-        debug_assert!(off.checked_add(len).map(|e| e <= self.size).unwrap_or(false), "out of reservation");
+        debug_assert!(
+            off % PAGE_SIZE == 0 && len % PAGE_SIZE == 0,
+            "unaligned reservation op"
+        );
+        debug_assert!(
+            off.checked_add(len)
+                .map(|e| e <= self.size)
+                .unwrap_or(false),
+            "out of reservation"
+        );
     }
 }
 
@@ -438,7 +488,8 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
     {
         // A memfd mapped twice: once writable, once executable. W^X, no RWX.
         let name = b"vane-jit\0";
-        let fd = unsafe { libc::memfd_create(name.as_ptr() as *const libc::c_char, libc::MFD_CLOEXEC) };
+        let fd =
+            unsafe { libc::memfd_create(name.as_ptr() as *const libc::c_char, libc::MFD_CLOEXEC) };
         if fd >= 0 {
             if unsafe { libc::ftruncate(fd, size as libc::off_t) } == 0 {
                 let w = unsafe {
@@ -463,7 +514,11 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
                 };
                 unsafe { libc::close(fd) };
                 if w != libc::MAP_FAILED && x != libc::MAP_FAILED {
-                    return Ok(JitRegion { exec: x as *mut u8, write: w as *mut u8, size });
+                    return Ok(JitRegion {
+                        exec: x as *mut u8,
+                        write: w as *mut u8,
+                        size,
+                    });
                 }
                 if w != libc::MAP_FAILED {
                     unsafe { libc::munmap(w, size) };
@@ -489,7 +544,11 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
         if p == libc::MAP_FAILED {
             return Err(io_errno(&io::Error::last_os_error()));
         }
-        Ok(JitRegion { exec: p as *mut u8, write: p as *mut u8, size })
+        Ok(JitRegion {
+            exec: p as *mut u8,
+            write: p as *mut u8,
+            size,
+        })
     }
     #[cfg(target_vendor = "apple")]
     {
@@ -508,7 +567,11 @@ pub fn map_jit(size: usize) -> Result<JitRegion, Errno> {
         if p == libc::MAP_FAILED {
             return Err(libc::EPERM);
         }
-        Ok(JitRegion { exec: p as *mut u8, write: p as *mut u8, size })
+        Ok(JitRegion {
+            exec: p as *mut u8,
+            write: p as *mut u8,
+            size,
+        })
     }
     #[cfg(not(any(target_os = "linux", target_vendor = "apple")))]
     {

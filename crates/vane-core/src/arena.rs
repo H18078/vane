@@ -24,7 +24,13 @@ impl Arena {
     pub fn new(size_bytes: usize) -> Result<Arena, Errno> {
         let res = Reservation::new(size_bytes)?;
         let total = (res.size() / FRAME_SIZE) as u32;
-        Ok(Arena { res, total, next: 0, free: Vec::new(), used: 0 })
+        Ok(Arena {
+            res,
+            total,
+            next: 0,
+            free: Vec::new(),
+            used: 0,
+        })
     }
 
     pub fn total_frames(&self) -> u32 {

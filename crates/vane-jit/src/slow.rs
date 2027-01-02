@@ -55,7 +55,11 @@ fn slow_fault(st: &mut CpuState, d: &SiteDesc, addr: u64, access: Access) -> u64
 }
 
 fn eff_addr(st: &CpuState, info: &MemInfo, guest_pc: u64) -> (u64, Option<(u8, u64)>) {
-    let base = if info.rn == 31 { st.sp } else { st.x[info.rn as usize] };
+    let base = if info.rn == 31 {
+        st.sp
+    } else {
+        st.x[info.rn as usize]
+    };
     match info.mode {
         AMode::Base => (base, None),
         AMode::Off(imm) => (base.wrapping_add(imm as u64), None),
@@ -134,7 +138,15 @@ fn slow_mem(st: &mut CpuState, d: &SiteDesc, info: &MemInfo) -> u64 {
     emulate_or_fault(st, space, d, info, addr, wb, w)
 }
 
-fn emulate_or_fault(st: &mut CpuState, space: &mut AddressSpace, d: &SiteDesc, info: &MemInfo, addr: u64, wb: Option<(u8, u64)>, w: u32) -> u64 {
+fn emulate_or_fault(
+    st: &mut CpuState,
+    space: &mut AddressSpace,
+    d: &SiteDesc,
+    info: &MemInfo,
+    addr: u64,
+    wb: Option<(u8, u64)>,
+    w: u32,
+) -> u64 {
     match emulate(st, space, info, addr, w) {
         Ok(()) => {
             apply_wb(st, wb);
@@ -144,9 +156,20 @@ fn emulate_or_fault(st: &mut CpuState, space: &mut AddressSpace, d: &SiteDesc, i
     }
 }
 
-fn emulate(st: &mut CpuState, space: &mut AddressSpace, info: &MemInfo, addr: u64, w: u32) -> Result<(), u64> {
+fn emulate(
+    st: &mut CpuState,
+    space: &mut AddressSpace,
+    info: &MemInfo,
+    addr: u64,
+    w: u32,
+) -> Result<(), u64> {
     match info.kind {
-        MKind::Single { rt, v, bytes, signed } => {
+        MKind::Single {
+            rt,
+            v,
+            bytes,
+            signed,
+        } => {
             if matches!(info.access, Access::Atomic) {
                 return Err(addr);
             }
@@ -173,7 +196,15 @@ fn emulate(st: &mut CpuState, space: &mut AddressSpace, info: &MemInfo, addr: u6
             }
             Ok(())
         }
-        MKind::Raw { rt, rt2, pair: true, bytes, signed, v, .. } => {
+        MKind::Raw {
+            rt,
+            rt2,
+            pair: true,
+            bytes,
+            signed,
+            v,
+            ..
+        } => {
             if matches!(info.access, Access::Atomic) || is_exclusive_word(w) {
                 return Err(addr);
             }
@@ -181,7 +212,9 @@ fn emulate(st: &mut CpuState, space: &mut AddressSpace, info: &MemInfo, addr: u6
             let mut buf = [0u8; 32];
             match info.access {
                 Access::Load => {
-                    space.read_bytes(addr, &mut buf[..per * 2]).map_err(|f| f.addr)?;
+                    space
+                        .read_bytes(addr, &mut buf[..per * 2])
+                        .map_err(|f| f.addr)?;
                     if v {
                         vec_write(st, rt, &buf[..per]);
                         vec_write(st, rt2, &buf[per..per * 2]);
@@ -205,10 +238,13 @@ fn emulate(st: &mut CpuState, space: &mut AddressSpace, info: &MemInfo, addr: u6
                             buf[..per].copy_from_slice(&st.x[rt as usize].to_le_bytes()[..per]);
                         }
                         if rt2 != 31 {
-                            buf[per..per * 2].copy_from_slice(&st.x[rt2 as usize].to_le_bytes()[..per]);
+                            buf[per..per * 2]
+                                .copy_from_slice(&st.x[rt2 as usize].to_le_bytes()[..per]);
                         }
                     }
-                    space.write_bytes(addr, &buf[..per * 2]).map_err(|f| f.addr)?;
+                    space
+                        .write_bytes(addr, &buf[..per * 2])
+                        .map_err(|f| f.addr)?;
                 }
                 Access::Atomic => unreachable!(),
             }

@@ -124,7 +124,12 @@ impl AddressSpace {
             _ => return,
         };
         let mut v = self.vmas.remove(&key).unwrap();
-        let right = Vma { start: addr, end: v.end, perms: v.perms, kind: v.kind.clone() };
+        let right = Vma {
+            start: addr,
+            end: v.end,
+            perms: v.perms,
+            kind: v.kind.clone(),
+        };
         v.end = addr;
         self.vmas.insert(key, v);
         self.vmas.insert(addr, right);
@@ -188,13 +193,20 @@ impl AddressSpace {
 
     fn choose_range(&mut self, hint: u64, len: u64, fixed: bool) -> Result<u64, Errno> {
         if fixed {
-            if hint == 0 || hint & PAGE_MASK != 0 || hint.checked_add(len).map(|e| e > VA_LIMIT).unwrap_or(true) {
+            if hint == 0
+                || hint & PAGE_MASK != 0
+                || hint.checked_add(len).map(|e| e > VA_LIMIT).unwrap_or(true)
+            {
                 return Err(libc::EINVAL);
             }
             self.unmap_range(hint, hint + len);
             return Ok(hint);
         }
-        if hint != 0 && hint & PAGE_MASK == 0 && hint + len <= VA_LIMIT && self.range_free(hint, hint + len) {
+        if hint != 0
+            && hint & PAGE_MASK == 0
+            && hint + len <= VA_LIMIT
+            && self.range_free(hint, hint + len)
+        {
             return Ok(hint);
         }
         self.find_gap(len).ok_or(libc::ENOMEM)
@@ -209,7 +221,12 @@ impl AddressSpace {
             return Err(libc::ENOMEM);
         }
         let base = self.choose_range(hint, len, fixed)?;
-        self.insert_vma(Vma { start: base, end: base + len, perms, kind: VmaKind::Anon });
+        self.insert_vma(Vma {
+            start: base,
+            end: base + len,
+            perms,
+            kind: VmaKind::Anon,
+        });
         Ok(base)
     }
 
@@ -232,7 +249,16 @@ impl AddressSpace {
             return Err(libc::ENOMEM);
         }
         let base = self.choose_range(hint, len, fixed)?;
-        self.insert_vma(Vma { start: base, end: base + len, perms, kind: VmaKind::File { file, offset, shared } });
+        self.insert_vma(Vma {
+            start: base,
+            end: base + len,
+            perms,
+            kind: VmaKind::File {
+                file,
+                offset,
+                shared,
+            },
+        });
         Ok(base)
     }
 
@@ -257,7 +283,12 @@ impl AddressSpace {
                     if let Some((&k, _)) = self.vmas.range(p..end).next() {
                         run_end = k;
                     }
-                    self.insert_vma(Vma { start: p, end: run_end, perms, kind: VmaKind::Anon });
+                    self.insert_vma(Vma {
+                        start: p,
+                        end: run_end,
+                        perms,
+                        kind: VmaKind::Anon,
+                    });
                     p = run_end;
                 }
             }
@@ -269,7 +300,9 @@ impl AddressSpace {
         if addr & PAGE_MASK != 0 || len == 0 {
             return Err(libc::EINVAL);
         }
-        let end = addr.checked_add(align_up(len, PAGE_SIZE)).ok_or(libc::EINVAL)?;
+        let end = addr
+            .checked_add(align_up(len, PAGE_SIZE))
+            .ok_or(libc::EINVAL)?;
         if end > VA_LIMIT {
             return Err(libc::EINVAL);
         }
@@ -284,7 +317,9 @@ impl AddressSpace {
         if len == 0 {
             return Ok(());
         }
-        let end = addr.checked_add(align_up(len, PAGE_SIZE)).ok_or(libc::EINVAL)?;
+        let end = addr
+            .checked_add(align_up(len, PAGE_SIZE))
+            .ok_or(libc::EINVAL)?;
         if end > VA_LIMIT {
             return Err(libc::ENOMEM);
         }
@@ -310,7 +345,13 @@ impl AddressSpace {
         Ok(())
     }
 
-    pub fn mremap(&mut self, old: u64, old_len: u64, new_len: u64, may_move: bool) -> Result<u64, Errno> {
+    pub fn mremap(
+        &mut self,
+        old: u64,
+        old_len: u64,
+        new_len: u64,
+        may_move: bool,
+    ) -> Result<u64, Errno> {
         if old & PAGE_MASK != 0 || old_len == 0 || new_len == 0 {
             return Err(libc::EINVAL);
         }
@@ -328,7 +369,10 @@ impl AddressSpace {
         }
         // Grow in place when the VMA covers the whole old range and the space
         // after it is free.
-        if vma.start <= old && vma.end >= old + old_len_a && self.range_free(vma.end, old + new_len_a) {
+        if vma.start <= old
+            && vma.end >= old + old_len_a
+            && self.range_free(vma.end, old + new_len_a)
+        {
             let mut v = vma.clone();
             v.end = old + new_len_a;
             self.vmas.remove(&vma.start);
@@ -369,7 +413,12 @@ impl AddressSpace {
         self.brk_start = start;
         self.brk = start;
         self.brk_limit = start.saturating_add(1 << 30);
-        self.insert_vma(Vma { start, end: start + PAGE_SIZE, perms: PERM_R | PERM_W, kind: VmaKind::Anon });
+        self.insert_vma(Vma {
+            start,
+            end: start + PAGE_SIZE,
+            perms: PERM_R | PERM_W,
+            kind: VmaKind::Anon,
+        });
     }
 
     pub fn brk(&mut self, new: u64) -> u64 {
@@ -383,7 +432,12 @@ impl AddressSpace {
             if let Some(v) = self.vmas.get_mut(&self.brk_start) {
                 v.end = new_end;
             } else {
-                self.insert_vma(Vma { start: self.brk_start, end: new_end, perms: PERM_R | PERM_W, kind: VmaKind::Anon });
+                self.insert_vma(Vma {
+                    start: self.brk_start,
+                    end: new_end,
+                    perms: PERM_R | PERM_W,
+                    kind: VmaKind::Anon,
+                });
             }
         } else if new_end < old_end {
             self.unmap_range(new_end, old_end);
@@ -400,7 +454,10 @@ impl AddressSpace {
         let addr = vpn << 12;
         if let Some(pte) = self.pt.get(&vpn) {
             if pte.perms & access == access {
-                return Ok(Resolved { frame: pte.frame, perms: pte.perms });
+                return Ok(Resolved {
+                    frame: pte.frame,
+                    perms: pte.perms,
+                });
             }
             return Err(Fault { addr, access });
         }
@@ -440,13 +497,17 @@ impl AddressSpace {
         while done < out.len() {
             let a = addr.wrapping_add(done as u64);
             if a >= VA_LIMIT {
-                return Err(Fault { addr: a, access: PERM_R });
+                return Err(Fault {
+                    addr: a,
+                    access: PERM_R,
+                });
             }
             let vpn = a >> 12;
             let off = (a & PAGE_MASK) as usize;
             let n = out.len().saturating_sub(done).min(FRAME_SIZE - off);
             let r = self.lookup(vpn, PERM_R)?;
-            self.arena.read_from_frame(r.frame, off, &mut out[done..done + n]);
+            self.arena
+                .read_from_frame(r.frame, off, &mut out[done..done + n]);
             done += n;
         }
         Ok(())
@@ -458,13 +519,17 @@ impl AddressSpace {
         while done < data.len() {
             let a = addr.wrapping_add(done as u64);
             if a >= VA_LIMIT {
-                return Err(Fault { addr: a, access: PERM_W });
+                return Err(Fault {
+                    addr: a,
+                    access: PERM_W,
+                });
             }
             let vpn = a >> 12;
             let off = (a & PAGE_MASK) as usize;
             let n = data.len().saturating_sub(done).min(FRAME_SIZE - off);
             let r = self.lookup(vpn, PERM_W)?;
-            self.arena.write_in_frame(r.frame, off, &data[done..done + n]);
+            self.arena
+                .write_in_frame(r.frame, off, &data[done..done + n]);
             done += n;
         }
         Ok(())
@@ -473,7 +538,10 @@ impl AddressSpace {
     /// Fetch one instruction word, requiring execute permission.
     pub fn fetch_insn(&mut self, addr: u64) -> Result<u32, Fault> {
         if addr & 3 != 0 || addr >= VA_LIMIT {
-            return Err(Fault { addr, access: PERM_X });
+            return Err(Fault {
+                addr,
+                access: PERM_X,
+            });
         }
         let vpn = addr >> 12;
         let off = (addr & PAGE_MASK) as usize;
@@ -481,6 +549,25 @@ impl AddressSpace {
         let mut b = [0u8; 4];
         self.arena.read_from_frame(r.frame, off, &mut b);
         Ok(u32::from_le_bytes(b))
+    }
+
+    /// Drop the resident pages of `[addr, addr+len)` and keep the VMAs:
+    /// `MADV_DONTNEED`. The next access faults the pages in afresh.
+    pub fn discard(&mut self, addr: u64, len: u64) -> Result<(), Errno> {
+        if addr & PAGE_MASK != 0 {
+            return Err(libc::EINVAL);
+        }
+        if len == 0 {
+            return Ok(());
+        }
+        let end = addr
+            .checked_add(align_up(len, PAGE_SIZE))
+            .ok_or(libc::EINVAL)?;
+        if end > VA_LIMIT {
+            return Err(libc::EINVAL);
+        }
+        self.free_frames_in(addr, end);
+        Ok(())
     }
 
     pub fn used_frames(&self) -> u32 {
@@ -499,7 +586,9 @@ mod tests {
     #[test]
     fn anon_map_demand_zero_and_write() {
         let mut s = space();
-        let a = s.map_anon(0, 3 * PAGE_SIZE, PERM_R | PERM_W, false).unwrap();
+        let a = s
+            .map_anon(0, 3 * PAGE_SIZE, PERM_R | PERM_W, false)
+            .unwrap();
         assert_eq!(a & PAGE_MASK, 0);
         let mut buf = [0xffu8; 16];
         s.read_bytes(a + PAGE_SIZE + 100, &mut buf).unwrap();
@@ -527,7 +616,9 @@ mod tests {
     #[test]
     fn unmap_frees_and_remaps() {
         let mut s = space();
-        let a = s.map_anon(0, 2 * PAGE_SIZE, PERM_R | PERM_W, false).unwrap();
+        let a = s
+            .map_anon(0, 2 * PAGE_SIZE, PERM_R | PERM_W, false)
+            .unwrap();
         s.write_bytes(a, b"abc").unwrap();
         let used = s.used_frames();
         assert_eq!(used, 1);
