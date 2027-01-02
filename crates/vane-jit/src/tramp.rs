@@ -322,23 +322,14 @@ pub fn emit_header(region: JitRegion, slow_helper: usize) -> Result<(), &'static
 mod tests {
     use super::*;
     use crate::state::CpuState;
-    use std::alloc::{alloc_zeroed, dealloc, Layout};
 
-    fn region() -> (JitRegion, Layout) {
-        let l = Layout::from_size_align(1 << 20, 4096).unwrap();
-        // SAFETY: `l` has non-zero size; allocation failure is not expected
-        // in a unit test and is asserted away below.
-        let p = unsafe { alloc_zeroed(l) };
-        assert!(!p.is_null());
-        // SAFETY: this test-only region uses the same allocation as both
-        // aliases (RWX) for its whole 1 MiB lifetime; the test deallocates
-        // it after dropping everything that refers to it.
-        (unsafe { JitRegion::from_raw(p, p, 1 << 20) }, l)
+    fn region() -> JitRegion {
+        vane_host::map_jit(1 << 20).expect("map_jit")
     }
 
     #[test]
     fn header_trampoline_round_trip() {
-        let (r, l) = region();
+        let r = region();
         extern "C" fn dummy(_st: *mut CpuState, _desc: *const crate::slow::SiteDesc) -> u64 {
             0
         }
@@ -379,7 +370,5 @@ mod tests {
             assert_eq!(st.nzcv, 0x6000_0000);
             assert_eq!(st.sp, 0xDEAD_BEEF);
         }
-        // SAFETY: `r.exec()` is the pointer returned by `alloc_zeroed(l)`.
-        unsafe { dealloc(r.exec() as *mut u8, l) };
     }
 }
