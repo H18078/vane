@@ -447,10 +447,14 @@ impl<'a> Tr<'a> {
                 // was cleared): clear them too so the emitted instruction is
                 // a plain no-offset access at the computed address.
                 let mut mask = !(0x1F << 5);
+                let mut force_offset = 0u32;
                 if pair {
-                    // Clear the pre/post-index bits: the writeback is done by
-                    // the generated code, not by the emitted instruction.
+                    // Emit the plain offset form (mode bits 10), not the
+                    // pre/post-index form and not 00 (which is LDNP/STNP or
+                    // unallocated for LDPSW): the writeback is done by the
+                    // generated code, not by the emitted instruction.
                     mask &= !(0x3 << 23);
+                    force_offset = 2 << 23;
                 } else if v {
                     // Structured SIMD: clear the post-index bit and its
                     // immediate, for the same reason.
@@ -478,7 +482,7 @@ impl<'a> Tr<'a> {
                     self.emit(mov_reg(s as u32, a_reg as u32));
                     base = s;
                 }
-                let mut rw = (info.raw & mask) | ((base as u32) << 5);
+                let mut rw = (info.raw & mask) | force_offset | ((base as u32) << 5);
                 if !v {
                     if let Some(b) = b18 {
                         subst_field(&mut rw, 0, b);
