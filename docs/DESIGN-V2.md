@@ -456,7 +456,7 @@ threads、npm；验证 `claude` / `codex` 单进程出请求与子进程执行�
 2. **fork→exec 的 Compat 成本**：拷贝字节数、exec 恢复 Direct 的命中率
    （若子进程大量 exec，则 fork 拷贝可换 COW 或延迟复制）。
 3. **JIT 自修改同步**：V8 原地修补/双映射/跨线程失效与翻译缓存/站点
-   缓存/常驻执行器的纪元同步必须实测。
+   缓存的纪元同步必须实测。
 4. **内存语义不静默**：固定地址/COW/共享/页粒度冲突的判定表要穷举，
    漏一个就是“错误地返回成功”。
 5. **SIGSEGV/ucontext 重试**在 arm64 Darwin 多线程下可靠性（identity
