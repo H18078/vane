@@ -21,7 +21,7 @@ int main(void) {
     int un = uname(&u);
     printf("uname=%d %s %s\n", un, u.sysname, u.machine);
     printf("pidpos=%d ppidok=%d\n", getpid() > 0, getppid() >= 0);
-    printf("uid=%d euid=%d gid=%d\n", getuid(), geteuid(), getgid());
+    printf("ids_consistent=%d\n", getuid() == geteuid() && getgid() == getegid());
     unsigned char rb[16];
     ssize_t gr = getrandom(rb, sizeof rb, 0);
     printf("getrandom=%zd\n", gr);
