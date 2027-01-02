@@ -27,6 +27,12 @@ jobs:
       - run: CC=musl-gcc tests/run-guest-tests.sh ./target/debug/vane-run
       - run: CC=musl-gcc tests/run-c-smoke.sh
       - run: tests/busybox.sh ./target/debug/vane-run
+      # Record-only timing on a native arm64 Linux host (no thresholds).
+      - run: cargo build --release -p vane-run -p vane-bench
+      - run: |
+          mkdir -p /tmp/benrt/bin
+          musl-gcc -static -O2 -o /tmp/benrt/bin/hello tests/guest/hello.c
+          ./target/release/vane-bench --root /tmp/benrt --runs 5 /bin/hello
 
   test-darwin-arm64:
     runs-on: macos-15
