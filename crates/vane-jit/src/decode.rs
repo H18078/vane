@@ -366,7 +366,7 @@ fn decode_sys(w: u32) -> Kind {
         // SYS / SYSL: cache maintenance and address translation.
         if l == 0 {
             if (op1, crn, crm, op2) == (3, 7, 5, 1) {
-                return Kind::IcIvau { rt: ((w >> 5) & 31) as u8 };
+                return Kind::IcIvau { rt };
             }
             if (op1, crn, crm, op2) == (3, 7, 11, 1) {
                 return Kind::Nop; // dc cvau: code invalidation is vane's own
