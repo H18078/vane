@@ -466,3 +466,108 @@ threads、npm；验证 `claude` / `codex` 单进程出请求与子进程执行�
 7. **iOS 分发**：App Store 不允许普通 App 的 JIT；vane 走 StikDebug/
    debugger 附加（crate-ios 已验证的路径）；无 JIT 时保留解释器后端的
    后备不计入本设计主线。
+---
+
+## 9. 审阅：按 agent 编码工具链负载的修订（2027-01-02）
+
+负载：开发工具链（gcc/clang/make/python/git/Go/Rust）、包管理（apk/npm/pip）、
+Node 与 V8、Codex CLI（Rust）、Claude Code（Node）、DeepSeek harness 等
+agent 工具（大量 fork/spawn `bash/rg/git`、pty TUI、网络、文件监听）。
+
+### 9.1 必须修订的五点
+
+1. **fork 的写时复制交给 Mach VM，Direct 父进程 fork 不得全量拷贝。**
+   Claude Code / Codex / npm 每次 `bash -c`、`rg`、`git` 都是 fork+exec；
+   Direct 父进程（典型是 Node，驻留几百 MB）如果 fork 时把页拷进子进程
+   Compat 空间，每次 spawn 都是几百 MB 拷贝，不可接受。做法：
+   - fork：子进程 Compat backing 的每个宿主区域用 **`vm_copy`/`vm_remap`
+     （Mach VM object，内核级 COW）** 从父进程 Direct 区域映射而来；父进程
+     保持 Direct 不动，父写/子写都由 XNU 在内存对象层做 COW，不触发用户态
+     缺页。子进程 PTE 记 `guest VA → 子 backing 宿主 VA` 的 delta。
+   - `clone(CLONE_VM|CLONE_VFORK)`（musl/glibc 的 `posix_spawn`、部分
+     运行时的 spawn）：子线程与父共享同一地址空间直到 exec/exit，父阻塞；
+     零拷贝、零模式切换，exec 时给新地址空间（优先 Direct 新段）。
+   - Compat 父进程同样用 Mach VM COW 共享 backing（不同宿主 VA、同物理页）。
+2. **Direct VA 用“全局直映池 + 每进程多段”，不是固定单切片。**
+   池按 4 GiB 对齐块分配；进程按需追加段（PIE/栈 16 GiB 起步、V8 4 GiB 笼、
+   Go/LLVM 大映射各取一块）。短命小工具（rg/git/cat）可以只给 1 段甚至
+   直接 Compat（TLB 税在短进程里可忽略）；池满时新进程走 Compat，不把
+   已 Direct 的进程强行降级。
+3. **Node/V8 的 128 GiB 顾虑按实际构建判定（实测数据）。**
+   本机（同一台设备，iSH Alpine）`node v22.23.5`：
+   `process.config.variables` → `v8_enable_sandbox=0`、
+   `v8_enable_pointer_compression=0`、`v8_enable_pointer_compression_shared_cage=0`；
+   `/proc/self/maps` 120 条、总 VA **0.7 GB**、最大区域 5×128 MiB `rw-p`，
+   **没有 128 GiB 保留**。⇒ Alpine 这版 Node 走 Direct 完全放得下。
+   仍需在目标 rootfs（glibc 发行版 / 其他 node 构建）上重测一项：
+   `node -p process.config.variables` 与启动后 maps 的最大保留；只有
+   确实请求 >池大小的 `PROT_NONE` 保留时才触发整进程 Compat（§2.3），
+   不许静默裁剪。
+4. **ABI 清单按负载排优先级**（见 9.2）。agent 工具的体验瓶颈常在
+   fork/spawn、syscall 个数（npm 大量 open/stat/read）、动态链接启动、
+   epoll/信号唤醒，而不在指令执行；这些先做对，Direct/TLB 才有意义。
+5. **实现顺序**：Compat-first（复用现有 framed 代码 + Mach VM backing +
+   COW）先跑通“Alpine rootfs → node → claude/codex 交互 + bash 子进程”；
+   Direct 作为进程模式开关并行接入（它复用同一 ABI/VMA 判定，只是翻译
+   发射模板不同）。M2 的第一项从 TLB 6 条改为 **fork COW / posix_spawn**。
+
+### 9.2 ABI 优先级（针对开发工具链 + agent 负载）
+
+**P0（没有就跑不起来）**
+- 动态链接：musl `ld-musl` + glibc `ld.so`（`PT_INTERP`、auxv、`AT_PAGESZ=16384`）。
+- 进程/线程：`clone`(CLONE_VM 线程 + CLONE_VFORK/vfork)、`fork`、`execve`、
+  `wait4`、`exit_group`、进程组/会话、`pipe2`、fd 继承与 `O_CLOEXEC`、
+  fd 虚拟化（每进程 fd 表 → 宿主 fd 池，`dup/fcntl/SCM_RIGHTS`）。
+- 同步：`futex`（WAIT/WAKE/BITSET/PRIVATE/robust 最小集）、`set_tid_address`、
+  `set_robust_list`、TLS（TPIDR_EL0）。
+- 信号：`rt_sigaction/rt_sigprocmask/sigaltstack/rt_sigreturn/kill/tgkill`；
+  自管排队队列 + 宿主信号只打断阻塞；SIGCHLD/SIGINT/SIGTERM/SIGPIPE/
+  SIGWINCH/SIGURG(Go)/SIGSEGV 语义。
+- I/O 多路复用：`epoll_create1/ctl/wait`（→kqueue）、`eventfd2`、
+  `timerfd_create/settime/gettime`（自建，叠宿主 timer/clock）。
+- 终端：`posix_openpt` 对应调用、`/dev/ptmx`、合成的 `/dev/pts/N`、
+  控制终端 `/dev/tty`（每个客机会话自己的 pty）、termios 翻译、
+  `TIOCGWINSZ/TIOCSPGRP/TCGETS/TCSETS`，作业控制基础。
+- 文件系统：`openat/close/read/write/readv/writev/pread/pwrite/lseek/
+  ftruncate/fsync/fdatasync/statx→stat/newfstatat/fstat/getdents64/
+  mkdirat/unlinkat/renameat(2)/linkat/symlinkat/readlinkat/faccessat/
+  fchmod(at)/utimensat/mmap 文件/flock/fcntl 锁`；rootfs 直通宿主 VFS。
+- 内存：`mmap/munmap/mprotect/mremap/brk/madvise/msync`（§2 双态）。
+- 杂项：`getrandom`、`clock_gettime/gettimeofday/clock_nanosleep/nanosleep`、
+  `uname`、`sysinfo`、`getrlimit/setrlimit`、`getuid/…`、`prctl` 常用、
+  `rt_sigpending`、`getpid/gettid`、`sched_getaffinity`(6 或 8 个 CPU)。
+- 合成 `/proc` 最小集：`/proc/self/{exe,fd/,maps,cmdline,stat,status,
+  auxv?}`, `/proc/cpuinfo`, `/proc/meminfo`, `/proc/stat`, `/proc/loadavg`；
+  `/dev/{null,zero,full,random,urandom,tty,ptmx,fd}`。
+
+**P1（agent/构建常用）**
+- `inotify_*`（Node `fs.watch`、tsc/vite/webpack 监听）→ kqueue vnode +
+  FSEvents 近似；文档化差异。
+- `memfd_create`（unlinked tmpfile 备用）、`signalfd`、`pidfd_open`（或
+  ENOSYS 由调用方回落，要验证 Node/libuv 的行为）、`copy_file_range`
+  （ENOSYS 回落或实现）、`splice/sendfile`（可选）。
+- Codex CLI（Rust）探测的 `landlock_*` / `seccomp` / `unshare`：返回
+  ENOSYS 并验证它走“沙箱不可用”的回退而不是拒绝启动（或提供绕过配置）。
+- `clone3`/`rseq`/`statx`/`close_range` 等 ENOSYS 回退路径要逐项验证
+  （glibc/musl 的回落逻辑）。
+- `openat2`(ENOSYS 回落)、`statfs`、`sync_file_range`(ENOSYS)。
+
+**P2（按需）**
+- POSIX shm（`/dev/shm` 目录直通即可）、SysV IPC 最小、xattr（`cp -a`、
+  tar 可能用；ENOSYS 可容忍）、`ptrace`（调试器，不承诺）、
+  `io_uring`（ENOSYS；如 Node 探测则验证回落）、`userfaultfd`(ENOSYS)。
+
+### 9.3 需要专项测试的兼容雷
+
+- Codex CLI：Rust 二进制、Sandbox（landlock/seccomp）、子进程、TUI。
+- Claude Code：Node TUI（raw termios、SIGWINCH、`/dev/tty`）、内嵌
+  `rg`（guest ELF 执行）、MCP 子进程（node/python）、网络 TLS。
+- npm/npx：lifecycle 脚本（`sh -c`）、大量 stat/open、`os` 模块读
+  `/proc`/系统调用、`getrandom`。
+- 工具链：gcc/g++（cc1/as/ld 多层 fork-exec、管道错误流）、make、git
+  （`rename`/`mmap`/`flock`/`fsync`/hooks）、python（dlopen 扩展、线程、
+  signal）、Go/Rust（多线程、futex、信号 SIGURG/SEGV、大 VA）。
+- 设备内存预算：本机 `app_memory_bytes ≈ 908 MiB`（无
+  increased-memory-limit 时）；Node+Claude Code+MCP+子进程并行很容易
+  撞 jetsam，需评估签名 entitlements 或引导并发上限；`/proc/meminfo`
+  报真实可用量。
