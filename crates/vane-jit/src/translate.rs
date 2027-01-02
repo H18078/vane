@@ -638,8 +638,11 @@ impl<'a> Tr<'a> {
         let fast_bytes = self.fast.len() * 4;
         let n = self.sites.len();
         let cold_base = fast_bytes;
-        let desc_off = fast_bytes + n * 12;
+        // Site descriptors hold u64 fields, so the area is 8-byte aligned
+        // (and block sizes stay multiples of 8 for the next block).
+        let desc_off = (fast_bytes + n * 12 + 7) & !7;
         let total = desc_off + n * 32;
+        debug_assert_eq!(desc_off % 8, 0);
         if region_off + total > region_size {
             return Err(TransErr::RegionFull);
         }
